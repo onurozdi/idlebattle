@@ -95,6 +95,8 @@ var move_speed := 0.0
 var fishing_stance := false
 var holstered := false
 var pistol_available := true
+var rod_in_hand := false
+var held_prop: Sprite2D
 var crouching := false
 var crouch_blend := 0.0
 var rod_lift := 0.0
@@ -120,6 +122,10 @@ func _ready() -> void:
 	rod = CASTING_ROD.new()
 	rod.z_index = 7
 	add_child(rod)
+	held_prop = Sprite2D.new()
+	held_prop.z_index = 7
+	held_prop.hide()
+	add_child(held_prop)
 	_make_pistol()
 	var rifle := RIFLE_ART.new()
 	rifle.z_index = 7
@@ -171,7 +177,25 @@ func switch_weapon() -> bool:
 
 
 func empty_handed() -> bool:
-	return not fishing_stance and cast_time < 0.0 and (holstered or (equipped == Weapon.PISTOL and not pistol_available))
+	return not rod_in_hand and held_prop.texture == null and not fishing_stance and cast_time < 0.0 \
+		and (holstered or (equipped == Weapon.PISTOL and not pistol_available))
+
+
+func set_held_prop(item: Dictionary) -> void:
+	held_prop.hide()
+	if item.is_empty():
+		held_prop.texture = null
+		return
+	var texture: Texture2D = item.get("texture", preload("res://assets/lake-fish.webp"))
+	var region: Rect2 = item.get("region", Rect2())
+	if region.has_area():
+		var atlas := AtlasTexture.new()
+		atlas.atlas = texture
+		atlas.region = region
+		atlas.filter_clip = true
+		texture = atlas
+	held_prop.texture = texture
+	held_prop.scale = Vector2.ONE * (clampf(float(item.get("length", 23.0)), 15.0, 32.0) / texture.get_width())
 
 
 func magazine_capacity() -> int:
@@ -232,13 +256,13 @@ func cast() -> bool:
 
 
 func reload() -> void:
-	if fallen or empty_handed() or cast_time >= 0.0 or reload_time >= 0.0 or rounds_in_magazine == magazine_capacity():
+	if fallen or not weapon.visible or cast_time >= 0.0 or reload_time >= 0.0 or rounds_in_magazine == magazine_capacity():
 		return
 	reload_time = 0.0
 
 
 func fire_weapon() -> bool:
-	if fallen or empty_handed() or cast_time >= 0.0 or reload_time >= 0.0 or rounds_in_magazine <= 0:
+	if fallen or not weapon.visible or cast_time >= 0.0 or reload_time >= 0.0 or rounds_in_magazine <= 0:
 		return false
 	magazine_rounds[equipped] -= 1
 	recoil = .10 if equipped == Weapon.RIFLE else .16
@@ -266,10 +290,10 @@ func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_R
 		speed_limit *= CROUCH_SPEED_SCALE
 	run_blend = move_toward(run_blend, float(not low_stance and health_percent >= WALK_HEALTH_THRESHOLD), delta * 8.0)
 	if cast_time < 0.0:
-		var free_hands := empty_handed()
-		if free_hands and not is_zero_approx(movement):
+		var moving_with_aim := not holstered and not empty_handed() and not rod_in_hand and held_prop.texture == null
+		if not moving_with_aim and not is_zero_approx(movement) and not fishing_stance:
 			facing = signf(movement)
-		elif not free_hands and not fishing_stance and absf(aim.x - anchor_x) > 14.0:
+		elif moving_with_aim and not fishing_stance and absf(aim.x - anchor_x) > 14.0:
 			facing = signf(aim.x - anchor_x)
 		move_speed = clampf(move_toward(move_speed, movement * speed_limit, delta * ACCELERATION), -speed_limit, speed_limit)
 	else:
@@ -297,7 +321,7 @@ func _process(_delta: float) -> void:
 
 
 func _pose(delta: float) -> void:
-	var holding_rod := cast_time >= 0.0 or fishing_stance
+	var holding_rod := cast_time >= 0.0 or fishing_stance or rod_in_hand
 	var free_hands := empty_handed()
 	var free_run := run_blend * (1.0 - crouch_blend) if free_hands else 0.0
 	var holding_rifle := not holding_rod and equipped == Weapon.RIFLE
@@ -324,9 +348,14 @@ func _pose(delta: float) -> void:
 	_pose_leg("far", fposmod(gait_phase + .5, 1.0), root + _flip(Vector2(-4.0, 0.0)), travel, delta, free_run)
 
 	var shoulder := root + _flip(Vector2(-4, -29).rotated(lean))
-	if free_hands:
+	if free_hands or held_prop.texture != null:
 		_pose_relaxed_arms(shoulder, delta, free_run)
+		held_prop.visible = held_prop.texture != null
+		held_prop.position = parts.hand.position + _flip(Vector2(3, 9))
+		held_prop.rotation = -PI * .43 * facing
+		held_prop.flip_h = facing < 0.0
 		return
+	held_prop.hide()
 	var stock := shoulder + _flip(Vector2(-2, 1).rotated(lean))
 	var upper := key.y
 	var fore := upper + key.z
@@ -415,7 +444,7 @@ func _pose_relaxed_arms(shoulder: Vector2, delta: float, free_run: float) -> voi
 		var pivot := shoulder + _flip(Vector2(8.0, 1.0)) if far else shoulder
 		var side_sign := -1.0 if far else 1.0
 		var walk_upper := .1 + crouch_blend * .28 + side_sign * swing
-		var run_upper := .10 + side_sign * run_swing * .67
+		var run_upper := .10 + side_sign * run_swing * .51
 		var upper := lerpf(walk_upper, run_upper, free_run)
 		var elbow_bend := lerpf(.23, .23 + gait_weight * .72 - side_sign * run_swing * .20, free_run)
 		var lower := upper - elbow_bend
@@ -585,6 +614,7 @@ func fall(push_direction := 0.0) -> void:
 	cast_time = -1
 	reload_time = -1.0
 	fishing_stance = false
+	held_prop.hide()
 	rod.hide()
 	weapon.hide()
 	parts.far_arm.show()

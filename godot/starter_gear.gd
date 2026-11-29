@@ -1,6 +1,8 @@
 extends RefCounted
 
 const ROD_ART := preload("res://casting_rod.gd")
+const INVENTORY_ART := preload("res://assets/inventory-art.webp")
+const ROD_ICONS := [Rect2(2, 2, 224, 75), Rect2(2, 83, 224, 76), Rect2(2, 166, 224, 84)]
 const PISTOL := "pistol"
 const ROD := "casting_rod"
 
@@ -21,9 +23,10 @@ static func pistol() -> Dictionary:
 				if Geometry2D.is_point_in_polygon(Vector2(x - 6.5, y - 7.5), detail[0]):
 					image.set_pixel(x, y, detail[1])
 	return {"gear": PISTOL, "label": "Pistol · Lv. 1", "cells": 1, "length": 21.0,
-		"texture": ImageTexture.create_from_image(image)}
+		"texture": ImageTexture.create_from_image(image), "icon_texture": INVENTORY_ART, "icon_region": Rect2(248, 2, 82, 70)}
 
 
 static func casting_rod(level: int) -> Dictionary:
 	return {"gear": ROD, "label": "Casting Rod · Lv. %d" % level, "level": level,
-		"cells": 4, "length": 55.0, "texture": ROD_ART.ATLAS, "region": ROD_ART.REGIONS[level - 1]}
+		"cells": 4, "length": 55.0, "texture": ROD_ART.ATLAS, "region": ROD_ART.REGIONS[level - 1],
+		"icon_texture": INVENTORY_ART, "icon_region": ROD_ICONS[level - 1]}

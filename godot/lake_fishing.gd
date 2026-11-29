@@ -1,8 +1,10 @@
 extends Node2D
 
 signal leave_requested
+signal fishing_notice(message: String)
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
+const INVENTORY_ART := preload("res://assets/inventory-art.webp")
 const FISHING_BACKPACK := preload("res://fishing_backpack.gd")
 const STARTER_GEAR := preload("res://starter_gear.gd")
 const WATER_SPLASH := preload("res://water_splash.gd")
@@ -18,6 +20,11 @@ const LIFTED_FISH_SCALE := 1.12
 const LINE_RELEASE := .49
 const HOOK_WINDOW := 1.1
 const HOOK_DURATION := .32
+const FIRST_BITE_DELAY := Vector2(7.0, 13.0)
+const NEXT_BITE_DELAY := Vector2(4.0, 8.0)
+const BITE_CHANCE := .55
+const EMPTY_REEL_SPEED := .55
+const RETRIEVE_DURATION := .24
 const LINE_WARNING_DURATION := 1.5
 const SLACK_WARNING_DELAY := 1.0
 const LAND_DURATION := .54
@@ -27,9 +34,9 @@ const RIPPLE_SPACING := 6.0
 const METER_BORDER := Color("#f1c674")
 const METER_ALERT := Color("#ff4848")
 const FISH := [
-	{"label": "Lake Perch", "preferred_rod": 1, "chance": 55.0, "fight": .12, "length": 28.0, "kg": .65, "value_per_cell": 14, "region": Rect2(55, 210, 530, 290)},
-	{"label": "Lake Trout", "preferred_rod": 2, "chance": 30.0, "fight": .32, "length": 39.0, "kg": 1.45, "value_per_cell": 24, "region": Rect2(697, 237, 644, 251)},
-	{"label": "Northern Pike", "preferred_rod": 3, "chance": 15.0, "fight": .57, "length": 51.0, "kg": 3.90, "value_per_cell": 38, "region": Rect2(1420, 256, 719, 228)},
+	{"label": "Lake Perch", "preferred_rod": 1, "chance": 55.0, "fight": .12, "length": 28.0, "kg": .65, "value_per_cell": 14, "region": Rect2(55, 210, 530, 290), "icon_region": Rect2(234, 78, 106, 71)},
+	{"label": "Lake Trout", "preferred_rod": 2, "chance": 30.0, "fight": .32, "length": 39.0, "kg": 1.45, "value_per_cell": 24, "region": Rect2(697, 237, 644, 251), "icon_region": Rect2(234, 154, 106, 59)},
+	{"label": "Northern Pike", "preferred_rod": 3, "chance": 15.0, "fight": .57, "length": 51.0, "kg": 3.90, "value_per_cell": 38, "region": Rect2(1420, 256, 719, 228), "icon_region": Rect2(234, 218, 106, 52)},
 ]
 const SIZES := [
 	{"label": "Small", "level": 1, "chance": .58, "length_scale": .78, "weight_scale": .54, "rarity_bonus": 1.0},
@@ -37,7 +44,7 @@ const SIZES := [
 	{"label": "Trophy", "level": 3, "chance": .08, "length_scale": 1.28, "weight_scale": 1.95, "rarity_bonus": 1.20},
 ]
 
-enum Phase { READY, CASTING, WAITING, BITE, SETTING, REELING, LANDING, CAUGHT, RELEASING }
+enum Phase { READY, CASTING, WAITING, BITE, SETTING, REELING, LANDING, CAUGHT, RELEASING, RETRIEVING }
 
 var actor: Node2D
 var active := false
@@ -45,6 +52,8 @@ var phase := Phase.READY
 var time := 0.0
 var elapsed := 0.0
 var wait_time := 0.0
+var valid_cast := false
+var retrieve_automatically := false
 var level := 1
 var fish: Dictionary = {}
 var rng := RandomNumberGenerator.new()
@@ -78,6 +87,7 @@ var ui: CanvasLayer
 var action_button: Button
 var secondary_button: Button
 var rod_picker: OptionButton
+var backpack_button: Button
 var prompt: Label
 var tension_meter: ProgressBar
 var reel_meter: ProgressBar
@@ -95,33 +105,53 @@ func _ready() -> void:
 	ui.hide()
 
 
-func enter(angler: Node2D) -> void:
+func enter(angler: Node2D, shore_has_water: bool) -> bool:
+	if not angler.rod_in_hand or not angler.cast():
+		return false
 	actor = angler
 	active = true
 	actor.move_speed = 0.0
-	actor.fishing_stance = true
-	level = int(backpack.gear_item(STARTER_GEAR.ROD).get("level", 1))
+	level = int(backpack.held_item().get("level", 1))
 	rod_picker.select(level - 1)
 	actor.rod.set_level(level)
 	release_splash_age = RELEASE_SPLASH_DURATION
 	_reset_line()
+	cast_direction = actor.facing
+	var x: float = actor.anchor_x
+	var end_x := x + cast_direction * CAST_RANGE
+	valid_cast = shore_has_water and minf(x, end_x) >= OPEN_WATER_LEFT and maxf(x, end_x) <= actor.STAGE_RIGHT
+	cast_point = Vector2(end_x, CAST_SURFACE_Y if valid_cast else actor.GROUND)
+	landing_point = Vector2(x + cast_direction * LAND_NEAR, LAND_SURFACE_Y)
+	_set_phase(Phase.CASTING)
 	show()
-	ui.show()
-	_refresh_ui()
+	return true
 
 
-func leave() -> void:
+func leave(close_bag := true) -> void:
+	if not active:
+		return
 	active = false
+	phase = Phase.READY
+	time = 0.0
 	held.clear()
 	actor.fishing_stance = false
 	actor.cast_time = -1.0
 	actor.rod_lift = 0.0
 	actor.rod_load = 0.0
 	actor.reel_turn = 0.0
-	backpack.close()
-	hide()
+	if close_bag:
+		backpack.close()
+	visible = release_splash_age < RELEASE_SPLASH_DURATION
 	ui.hide()
 	leave_requested.emit()
+
+
+func _process(delta: float) -> void:
+	if not active and release_splash_age < RELEASE_SPLASH_DURATION:
+		release_splash_age = minf(RELEASE_SPLASH_DURATION, release_splash_age + delta)
+		queue_redraw()
+		if release_splash_age >= RELEASE_SPLASH_DURATION:
+			hide()
 
 
 func set_action_input(source: Variant, down: bool) -> void:
@@ -136,14 +166,11 @@ func interact() -> void:
 	if backpack.visible:
 		return
 	match phase:
-		Phase.READY:
-			if not actor.cast():
-				return
-			_choose_cast_direction()
-			fish = size_catch(select_fish(level, rng.randf()), rng.randf())
-			wait_time = rng.randf_range(2.6, 4.4)
-			_set_phase(Phase.CASTING)
+		Phase.WAITING: pulse = .19
 		Phase.BITE:
+			if fish.is_empty():
+				fish = size_catch(select_fish(level, rng.randf()), rng.randf())
+			retrieve_automatically = false
 			_set_phase(Phase.SETTING)
 		Phase.REELING:
 			pulse = .19
@@ -154,12 +181,25 @@ func interact() -> void:
 func secondary_action() -> void:
 	if backpack.visible:
 		backpack.close()
+	elif phase in [Phase.WAITING, Phase.BITE]:
+		retrieve_automatically = true
+		if phase == Phase.BITE:
+			_wait_for_bite(NEXT_BITE_DELAY, "Retrieving line")
+		else:
+			prompt.text = "Retrieving line"
 	elif phase == Phase.REELING:
-		_reset_line("Line cut · Cast again")
+		_finish("Line cut")
 	elif phase == Phase.CAUGHT:
 		release_origin = suspended_fish_position()
 		line_end = release_origin
 		_set_phase(Phase.RELEASING)
+
+
+func stop_fishing() -> void:
+	if phase in [Phase.WAITING, Phase.BITE, Phase.CAUGHT, Phase.REELING]:
+		secondary_action()
+	elif phase == Phase.CASTING:
+		_finish("")
 
 
 func toggle_bag() -> void:
@@ -191,6 +231,7 @@ static func size_catch(species: Dictionary, sample: float) -> Dictionary:
 			size = option
 			break
 	var catch_data := species.duplicate()
+	catch_data.icon_texture = INVENTORY_ART
 	catch_data.size_label = size.label
 	catch_data.level = size.level
 	catch_data.length_scale = size.length_scale
@@ -205,21 +246,27 @@ func _catch_summary() -> String:
 	return "%s · %s Lv. %d · %.2f kg · $%d" % [fish.label, fish.size_label, fish.level, fish.kg, fish.price]
 
 
-func _choose_cast_direction() -> void:
-	cast_direction = actor.facing
-	var x: float = actor.anchor_x
-	if x < OPEN_WATER_LEFT:
-		cast_direction = 1.0
-		actor.facing = cast_direction
-		landing_point = Vector2(maxf(OPEN_WATER_LEFT, x + LAND_NEAR), LAND_SURFACE_Y)
-		cast_point = Vector2(maxf(landing_point.x + 105.0, x + CAST_RANGE), CAST_SURFACE_Y)
-		return
-	var far_x := x + cast_direction * CAST_RANGE
-	if far_x < OPEN_WATER_LEFT or far_x > actor.STAGE_RIGHT:
-		cast_direction = -cast_direction
-	actor.facing = cast_direction
-	cast_point = Vector2(x + cast_direction * CAST_RANGE, CAST_SURFACE_Y)
-	landing_point = Vector2(x + cast_direction * LAND_NEAR, LAND_SURFACE_Y)
+func _wait_for_bite(delay: Vector2, message := "") -> void:
+	fish = {}
+	wait_time = rng.randf_range(delay.x, delay.y)
+	_set_phase(Phase.WAITING)
+	if not message.is_empty():
+		prompt.text = message
+
+
+func _wait_on_water(delta: float) -> void:
+	pulling = not held.is_empty() or pulse > 0.0 or retrieve_automatically
+	if pulling:
+		progress = minf(progress + delta * EMPTY_REEL_SPEED, 1.0)
+	_update_line_contact()
+	if progress >= 1.0:
+		_set_phase(Phase.RETRIEVING)
+	elif time >= wait_time:
+		if rng.randf() < BITE_CHANCE:
+			_set_phase(Phase.BITE)
+		else:
+			time = 0.0
+			wait_time = rng.randf_range(NEXT_BITE_DELAY.x, NEXT_BITE_DELAY.y)
 
 
 func advance(delta: float) -> void:
@@ -238,16 +285,19 @@ func advance(delta: float) -> void:
 				var flight := clampf(inverse_lerp(LINE_RELEASE, actor.CAST_LENGTH, time), 0.0, 1.0)
 				line_end = flight_origin.lerp(cast_point, flight) - Vector2(0.0, sin(flight * PI) * CAST_ARC_HEIGHT)
 			if time >= actor.CAST_LENGTH:
+				if not valid_cast:
+					_finish("No fishing spot")
+					return
+				actor.fishing_stance = true
 				splash = .36
-				_set_phase(Phase.WAITING)
+				_wait_for_bite(FIRST_BITE_DELAY)
+				ui.show()
 		Phase.WAITING:
-			line_end = cast_point + Vector2(0, sin(elapsed * 5.0) * 1.3)
-			if time >= wait_time:
-				_set_phase(Phase.BITE)
+			_wait_on_water(delta)
 		Phase.BITE:
-			line_end = cast_point + Vector2(sin(time * 32.0) * 3.0, 4.0 + sin(time * 27.0) * 5.0)
+			line_end = cast_point.lerp(landing_point, progress) + Vector2(sin(time * 32.0) * 3.0, 4.0 + sin(time * 27.0) * 5.0)
 			if time >= HOOK_WINDOW:
-				_reset_line("Missed the bite · Cast again")
+				_wait_for_bite(NEXT_BITE_DELAY, "Missed the bite")
 		Phase.SETTING:
 			if time >= HOOK_DURATION:
 				_set_phase(Phase.REELING)
@@ -269,7 +319,13 @@ func advance(delta: float) -> void:
 				release_splash_at = Vector2(contact.x, landing_point.y)
 				release_splash_scale = clampf(fish.length / 34.0, .72, 1.60)
 			if line_end.y >= landing_point.y:
-				_reset_line("Fish released · Cast again")
+				_finish("Fish released")
+		Phase.RETRIEVING:
+			line_end = landing_point.lerp(actor.rod.line_tip(), smoothstep(0.0, RETRIEVE_DURATION, time))
+			if time >= RETRIEVE_DURATION:
+				_finish("")
+	if not active:
+		return
 	var lifting := phase == Phase.LANDING or phase == Phase.CAUGHT
 	var target_lift := .76 if lifting else (.44 if pulling else 0.0)
 	if phase == Phase.SETTING:
@@ -299,7 +355,7 @@ func _reel(delta: float) -> void:
 		if was_overloaded:
 			overload_time += delta
 		if overload_time >= LINE_WARNING_DURATION:
-			_reset_line("Line snapped · Cast again")
+			_finish("Line snapped")
 			return
 	else:
 		overload_time = 0.0
@@ -307,17 +363,17 @@ func _reel(delta: float) -> void:
 		if was_slack:
 			slack_time += delta
 		if slack_time >= SLACK_WARNING_DELAY + LINE_WARNING_DURATION:
-			_reset_line("Fish escaped · Cast again")
+			pulse = 0.0
+			tension = 12.0
+			slack_time = 0.0
+			_wait_for_bite(NEXT_BITE_DELAY, "Fish escaped")
 			return
 	else:
 		slack_time = 0.0
 	if pulling and tension < 100.0:
 		var pull_speed := (.34 - resistance * .15) * (1.0 - shortage * .24) * (1.0 + advantage * .22)
 		progress = minf(progress + delta * pull_speed, 1.0)
-	line_end = cast_point.lerp(landing_point, progress)
-	if pulling and (last_ripple == Vector2.INF or last_ripple.distance_to(line_end) >= RIPPLE_SPACING):
-		wake_ripples.append(Vector3(line_end.x, line_end.y, 0.0))
-		last_ripple = line_end
+	_update_line_contact()
 	if progress >= 1.0:
 		splash = .32
 		previous_tip = actor.rod.line_tip()
@@ -328,6 +384,13 @@ func _reel(delta: float) -> void:
 		swing_angle = atan2(offset.x, offset.y)
 		swing_speed = -.85 * cast_direction
 		_set_phase(Phase.LANDING)
+
+
+func _update_line_contact() -> void:
+	line_end = cast_point.lerp(landing_point, progress)
+	if pulling and (last_ripple == Vector2.INF or last_ripple.distance_to(line_end) >= RIPPLE_SPACING):
+		wake_ripples.append(Vector3(line_end.x, line_end.y, 0.0))
+		last_ripple = line_end
 
 
 func _advance_swing(delta: float) -> void:
@@ -372,6 +435,7 @@ func _reset_line(message := "") -> void:
 	overload_time = 0.0
 	slack_time = 0.0
 	pulse = 0.0
+	retrieve_automatically = false
 	wake_ripples.clear()
 	last_ripple = Vector2.INF
 	_set_phase(Phase.READY)
@@ -379,12 +443,17 @@ func _reset_line(message := "") -> void:
 		prompt.text = message
 
 
+func _finish(message: String, close_bag := true) -> void:
+	_reset_line(message)
+	leave(close_bag)
+	if not message.is_empty():
+		fishing_notice.emit(message)
+
+
 func _draw() -> void:
-	if not active:
-		return
 	if release_splash_age < RELEASE_SPLASH_DURATION:
 		WATER_SPLASH.draw(self, release_splash_at, release_splash_age, release_splash_scale)
-	if phase == Phase.READY or (phase == Phase.CASTING and time < LINE_RELEASE):
+	if not active or phase == Phase.READY or (phase == Phase.CASTING and time < LINE_RELEASE):
 		return
 	var tip: Vector2 = actor.rod.line_tip()
 	_draw_wake()
@@ -400,10 +469,10 @@ func _draw() -> void:
 		draw_polyline(line, Color("#e9e1cddc"), 1.1, true)
 	if fish_visible():
 		_draw_fish()
-	elif phase in [Phase.CASTING, Phase.WAITING, Phase.BITE, Phase.SETTING]:
+	elif phase in [Phase.CASTING, Phase.WAITING, Phase.BITE, Phase.SETTING, Phase.RETRIEVING]:
 		draw_line(line_end + Vector2(0, -5), line_end + Vector2(0, 3), Color("#fff0b4"), 2.0)
 		draw_rect(Rect2(line_end - Vector2(2, 2), Vector2(4, 4)), Color("#e3764f"))
-	var surface := landing_point if phase == Phase.LANDING else cast_point
+	var surface := landing_point if phase == Phase.LANDING else cast_point.lerp(landing_point, progress)
 	if splash > 0.0 or phase == Phase.BITE:
 		var radius := 4.0 + 15.0 * (1.0 - splash / .36) if splash > 0.0 else 6.0 + fposmod(time * 38.0, 12.0)
 		draw_set_transform(surface, 0.0, Vector2(1.0, .31))
@@ -430,7 +499,7 @@ func _draw_wake() -> void:
 			var crest := center + Vector2(cos(angle) * spread, sin(angle) * spread * .28)
 			var shimmer := .65 + .35 * sin(elapsed * 14.0 + phase_offset + bead)
 			draw_rect(Rect2(crest.round(), Vector2(2 + bead % 2, 1)), Color(.85, 1.0, .97, opacity * shimmer))
-	if phase == Phase.REELING and pulling:
+	if phase in [Phase.WAITING, Phase.REELING] and pulling:
 		var wake_center := line_end
 		var edge := Vector2(15.0 + tension * .09, 4.7)
 		draw_set_transform(wake_center, 0.0, Vector2(1.0, .31))
@@ -487,9 +556,9 @@ func _make_ui() -> void:
 	prompt.add_theme_color_override("font_shadow_color", Color("#10141b"))
 	prompt.add_theme_constant_override("shadow_offset_y", 2)
 	ui.add_child(prompt)
-	var backpack_button := _button("Backpack  I", toggle_bag)
+	backpack_button = _button("Backpack  I", toggle_bag)
 	header.add_child(backpack_button)
-	header.add_child(_button("Leave  Esc / Y", leave))
+	header.add_child(_button("Finish  Esc / Y", stop_fishing))
 	var actions := _panel_row(Vector2(623, 459), Vector2(315, 53))
 	action_button = Button.new()
 	action_button.focus_mode = Control.FOCUS_NONE
@@ -507,7 +576,7 @@ func _make_ui() -> void:
 	tension_outline = (tension_meter.get_node("Outline") as Panel).get_theme_stylebox("panel") as StyleBoxFlat
 	reel_meter = _add_meter(meters, "Reel progress", Color("#78bda9"))
 	backpack = FISHING_BACKPACK.new()
-	backpack.catch_placed.connect(func(label: String): _reset_line("%s kept" % label))
+	backpack.catch_placed.connect(func(label: String): _finish("%s kept" % label, false))
 	ui.add_child(backpack)
 
 
@@ -575,8 +644,8 @@ func _add_meter(row: HBoxContainer, label: String, color: Color) -> ProgressBar:
 
 
 func _set_rod(index: int) -> void:
-	var item: Dictionary = backpack.gear_item(STARTER_GEAR.ROD)
-	if phase != Phase.READY or item.is_empty():
+	var item: Dictionary = backpack.held_item()
+	if phase != Phase.READY or item.get("gear") != STARTER_GEAR.ROD:
 		return
 	level = index + 1
 	item.merge(STARTER_GEAR.casting_rod(level), true)
@@ -586,20 +655,22 @@ func _set_rod(index: int) -> void:
 
 func _refresh_ui() -> void:
 	rod_picker.disabled = phase != Phase.READY
-	action_button.disabled = phase not in [Phase.READY, Phase.BITE, Phase.REELING, Phase.CAUGHT]
-	secondary_button.disabled = phase not in [Phase.REELING, Phase.CAUGHT]
-	secondary_button.text = "Release  F / B" if phase == Phase.CAUGHT else "Break Line  F / B"
+	backpack_button.disabled = phase != Phase.CAUGHT
+	action_button.disabled = phase not in [Phase.WAITING, Phase.BITE, Phase.REELING, Phase.CAUGHT]
+	secondary_button.disabled = phase not in [Phase.WAITING, Phase.BITE, Phase.REELING, Phase.CAUGHT]
+	secondary_button.text = "Release  F / B" if phase == Phase.CAUGHT else ("Break Line  F / B" if phase == Phase.REELING else "Finish  F / B")
 	meter_panel.visible = phase == Phase.REELING
 	match phase:
 		Phase.READY: _set_labels("Cast  E / X", "")
 		Phase.CASTING: _set_labels("Casting…", "")
-		Phase.WAITING: _set_labels("Wait", "Watching the float")
+		Phase.WAITING: _set_labels("Reel In  E / X", "Watching the float")
 		Phase.BITE: _set_labels("Set Hook  E / X", "Bite!")
 		Phase.SETTING: _set_labels("Hooked", "")
 		Phase.REELING: _set_labels("Reel In  E / X", _reel_hint())
 		Phase.LANDING: _set_labels("Landing…", "")
 		Phase.CAUGHT: _set_labels("Keep  E / X", _catch_summary())
 		Phase.RELEASING: _set_labels("Releasing…", "")
+		Phase.RETRIEVING: _set_labels("Retrieving…", "")
 
 
 func _set_labels(action: String, message: String) -> void:

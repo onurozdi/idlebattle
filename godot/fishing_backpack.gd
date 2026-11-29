@@ -3,6 +3,7 @@ extends Panel
 signal catch_placed(label: String)
 signal ground_placed
 signal item_dropped(item: Dictionary, from_catch: bool)
+signal held_changed(item: Dictionary)
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
 const STARTER_GEAR := preload("res://starter_gear.gd")
@@ -11,6 +12,7 @@ const CELL := 51
 const GRID_ORIGIN := Vector2(76, 107)
 
 var items: Array[Dictionary] = []
+var held_entry: Dictionary = {}
 var pending: Dictionary = {}
 var cursor := Vector2i.ZERO
 var vertical := false
@@ -21,6 +23,8 @@ var footprint_label: Label
 var rotate_button: Button
 var place_button: Button
 var drop_button: Button
+var stow_button: Button
+var held_label: Label
 
 
 func _ready() -> void:
@@ -35,6 +39,9 @@ func _ready() -> void:
 	title.text = "Backpack"
 	title.add_theme_color_override("font_color", Color("#ffd698"))
 	_button("Close", Vector2(323, 12), 65, close)
+	stow_button = _button("Stow  G", Vector2(230, 12), 87, stow_held)
+	held_label = _label(Vector2(20, 32))
+	held_label.add_theme_color_override("font_color", Color("#e9c27e"))
 	summary = _label(Vector2(20, 53))
 	footprint_label = _label(Vector2(20, 76))
 	footprint_label.add_theme_color_override("font_color", Color("#b7d2dc"))
@@ -89,6 +96,75 @@ func move_cursor(direction: Vector2i) -> void:
 	_refresh()
 
 
+func use_selected() -> void:
+	if pending.is_empty():
+		_equip_at(cursor)
+	else:
+		confirm()
+
+
+func select_for_move() -> void:
+	if pending.is_empty():
+		_pick_up(cursor)
+
+
+func held_item() -> Dictionary:
+	return held_entry.get("fish", {})
+
+
+func equip_gear(kind: String) -> bool:
+	if held_item().get("gear") == kind:
+		return true
+	for entry in items:
+		if entry.fish.get("gear") == kind:
+			return _equip_at(entry.cell)
+	return false
+
+
+func _equip_at(cell: Vector2i) -> bool:
+	for index in items.size():
+		var entry := items[index]
+		if not _item_rect(entry).has_point(cell):
+			continue
+		items.remove_at(index)
+		if not held_entry.is_empty() and not _store_entry(held_entry):
+			items.insert(index, entry)
+			footprint_label.text = "No room to stow the item in hand"
+			return false
+		held_entry = entry
+		_refresh()
+		held_changed.emit(held_item())
+		return true
+	return false
+
+
+func stow_held() -> bool:
+	if held_entry.is_empty():
+		return true
+	if not pending.is_empty() or not _store_entry(held_entry):
+		footprint_label.text = "No room to stow the item in hand"
+		return false
+	held_entry = {}
+	_refresh()
+	held_changed.emit({})
+	return true
+
+
+func _store_entry(entry: Dictionary) -> bool:
+	var bounds := _item_rect(entry)
+	if _fits(bounds):
+		items.append(entry)
+		return true
+	for y in GRID_SIZE.y:
+		for x in GRID_SIZE.x:
+			var cell := Vector2i(x, y)
+			if _fits(Rect2i(cell, bounds.size)):
+				entry.cell = cell
+				items.append(entry)
+				return true
+	return false
+
+
 func confirm() -> void:
 	if pending.is_empty():
 		_pick_up(cursor)
@@ -121,11 +197,14 @@ func footprint() -> Vector2i:
 func can_place() -> bool:
 	if pending.is_empty():
 		return false
-	var candidate := Rect2i(cursor, footprint())
+	return _fits(Rect2i(cursor, footprint()), moving_index)
+
+
+func _fits(candidate: Rect2i, omit := -1) -> bool:
 	if not Rect2i(Vector2i.ZERO, GRID_SIZE).encloses(candidate):
 		return false
 	for index in items.size():
-		if index != moving_index and candidate.intersects(_item_rect(items[index])):
+		if index != omit and candidate.intersects(_item_rect(items[index])):
 			return false
 	return true
 
@@ -143,6 +222,13 @@ func _pick_up(cell: Vector2i) -> void:
 
 
 func drop_selection() -> void:
+	if pending.is_empty() and not held_entry.is_empty():
+		var held := held_item()
+		held_entry = {}
+		close()
+		held_changed.emit({})
+		item_dropped.emit(held, false)
+		return
 	if pending.is_empty() or pending_ground:
 		close()
 		return
@@ -210,7 +296,9 @@ func _refresh() -> void:
 	var fits := can_place()
 	rotate_button.disabled = not placing
 	place_button.disabled = not fits
-	drop_button.disabled = not placing
+	drop_button.disabled = not placing and held_entry.is_empty()
+	stow_button.disabled = held_entry.is_empty() or placing
+	held_label.text = "In hand · %s" % held_item().label if not held_entry.is_empty() else ""
 	if placing:
 		if pending.has("kg"):
 			summary.text = "%s · %s Lv. %d · %.2f kg · $%d" % [pending.label, pending.size_label, pending.level, pending.kg, pending.price]
@@ -222,13 +310,13 @@ func _refresh() -> void:
 		footprint_label.text = "%d × %d · %d %s · %s" % [cells.x, cells.y, pending.cells, unit, status]
 		footprint_label.modulate = Color.WHITE if fits else Color("#ff9788")
 	else:
-		summary.text = "Select an item to move or drop it" if not items.is_empty() else "Empty backpack"
+		summary.text = "Click to equip · Right-click to move or drop" if not items.is_empty() else "Empty backpack"
 		footprint_label.text = ""
 	queue_redraw()
 
 
 func _gui_input(event: InputEvent) -> void:
-	if not (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed):
+	if not (event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT] and event.pressed):
 		return
 	var point: Vector2 = event.position - GRID_ORIGIN
 	var cell := Vector2i((point / CELL).floor())
@@ -236,7 +324,11 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	cursor = cell
 	if pending.is_empty():
-		_pick_up(cell)
+		if event.button_index == MOUSE_BUTTON_RIGHT:
+			_pick_up(cell)
+		else:
+			_refresh()
+			_equip_at(cell)
 	else:
 		_refresh()
 	accept_event()
@@ -270,8 +362,8 @@ func _draw() -> void:
 
 
 func _draw_icon(fish: Dictionary, bounds: Rect2i, rotated: bool, tint: Color) -> void:
-	var texture: Texture2D = fish.get("texture", FISH_ATLAS)
-	var region: Rect2 = fish.get("region", Rect2())
+	var texture: Texture2D = fish.get("icon_texture", fish.get("texture", FISH_ATLAS))
+	var region: Rect2 = fish.get("icon_region", fish.get("region", Rect2()))
 	var center := GRID_ORIGIN + (Vector2(bounds.position) + Vector2(bounds.size) * .5) * CELL
 	var box := Vector2(fish.cells * CELL - 12.0, CELL - 8.0)
 	var source_size := region.size if region.has_area() else texture.get_size()

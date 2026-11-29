@@ -52,6 +52,9 @@ var combat_buttons: Array[Button] = []
 var target_picker: OptionButton
 var player_health_label: Label
 var ammo_button: Button
+var shore_rod_picker: OptionButton
+var fishing_notice: Label
+var notice_time := 0.0
 var weapon_button: Button
 var target := Target.DEER
 var player_health := 100
@@ -94,14 +97,17 @@ func _ready() -> void:
 	add_child(shot_range)
 	shot_range.live_target_hit.connect(_train_shooting)
 	fishing = LAKE_FISHING.new()
+	fishing.actor = actor
 	add_child(fishing)
 	fishing.leave_requested.connect(_leave_fishing)
+	fishing.fishing_notice.connect(_show_fishing_notice)
 	var inventory_layer := CanvasLayer.new()
 	inventory_layer.layer = 4
 	add_child(inventory_layer)
 	fishing.backpack.reparent(inventory_layer)
 	fishing.backpack.item_dropped.connect(_drop_item)
 	fishing.backpack.ground_placed.connect(_finish_pickup)
+	fishing.backpack.held_changed.connect(_held_item_changed)
 	woods_drops = DROPPED_ITEMS.new()
 	town_drops = DROPPED_ITEMS.new()
 	for drops in [woods_drops, town_drops]:
@@ -110,6 +116,7 @@ func _ready() -> void:
 		add_child(drops)
 	town_drops.hide()
 	_make_controls()
+	_held_item_changed({})
 	Input.joy_connection_changed.connect(_on_joy_connection_changed)
 	_select_target(0)
 	if "--self-test" in OS.get_cmdline_user_args():
@@ -117,6 +124,7 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	_update_fishing_notice(delta)
 	woods_drops.advance(delta)
 	town_drops.advance(delta)
 	if pickup != null and (not fishing.backpack.pending_ground or not _room_drops().is_available(pickup)):
@@ -189,21 +197,20 @@ func _follow_camera(delta: float) -> void:
 
 
 func _enter_fishing() -> void:
-	if fishing.active or in_town or actor.fallen or actor.reload_time >= 0.0 or not _has_rod():
+	if fishing.active or not fishing.enter(actor, not in_town):
 		return
 	fire_pending = false
 	held_fire.clear()
 	rifle_burst_shots = 0
 	actor.crouching = false
-	fishing.enter(actor)
 	context_button.hide()
 	backpack_button.hide()
 	crouch_button.hide()
+	fishing_button.disabled = true
 	for button in combat_buttons:
 		button.disabled = true
-	actor.advance(1.0 / Engine.physics_ticks_per_second, 0.0)
-	fishing.interact()
-	status.text = "Fishing"
+	shore_rod_picker.hide()
+	status.text = "Casting"
 	queue_redraw()
 
 
@@ -211,10 +218,11 @@ func _leave_fishing() -> void:
 	fire_pending = false
 	held_fire.clear()
 	for button in combat_buttons:
-		button.disabled = false
+		button.disabled = in_town
 	backpack_button.show()
 	crouch_button.show()
 	_update_world_action()
+	_update_ammo()
 	queue_redraw()
 
 
@@ -235,13 +243,20 @@ func _advance_fishing(delta: float) -> void:
 				continue
 			match control:
 				JOY_BUTTON_Y:
-					fishing.leave()
-					return
+					fishing.stop_fishing()
+					if not fishing.active:
+						return
 				JOY_BUTTON_B: fishing.secondary_action()
 				JOY_BUTTON_X: fishing.set_action_input(pad, true)
 				JOY_BUTTON_BACK: fishing.toggle_bag()
 	fishing.advance(delta)
-	_advance_combatants(delta, 0.0)
+	if in_town:
+		actor.advance(delta, 0.0, CHARACTER.STAGE_LEFT, CHARACTER.STAGE_RIGHT, player_health)
+		animal.return_home(delta)
+	else:
+		_advance_combatants(delta, 0.0)
+	if fishing.active and actor.fishing_stance:
+		status.text = "Fishing"
 	_follow_camera(delta)
 	shot_cooldown = maxf(0.0, shot_cooldown - delta)
 	shot_range.advance(delta)
@@ -313,10 +328,11 @@ func _input(event: InputEvent) -> void:
 
 func _bag_pad_action(control: int) -> void:
 	match control:
-		JOY_BUTTON_X: fishing.backpack.confirm()
+		JOY_BUTTON_X: fishing.backpack.use_selected()
 		JOY_BUTTON_B: fishing.backpack.drop_selection()
 		JOY_BUTTON_Y, JOY_BUTTON_BACK: fishing.backpack.close()
 		JOY_BUTTON_RIGHT_SHOULDER: fishing.backpack.rotate()
+		JOY_BUTTON_LEFT_SHOULDER: fishing.backpack.select_for_move()
 		_:
 			if BAG_DIRECTIONS.has(control):
 				fishing.backpack.move_cursor(BAG_DIRECTIONS[control])
@@ -326,8 +342,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if fishing.backpack.visible:
 		if event is InputEventKey and event.pressed and not event.echo:
 			match event.physical_keycode:
-				KEY_E: fishing.backpack.confirm()
+				KEY_E: fishing.backpack.use_selected()
 				KEY_R: fishing.backpack.rotate()
+				KEY_M: fishing.backpack.select_for_move()
+				KEY_G: fishing.backpack.stow_held()
 				KEY_LEFT, KEY_A: fishing.backpack.move_cursor(Vector2i.LEFT)
 				KEY_RIGHT, KEY_D: fishing.backpack.move_cursor(Vector2i.RIGHT)
 				KEY_UP, KEY_W: fishing.backpack.move_cursor(Vector2i.UP)
@@ -341,7 +359,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_E: fishing.set_action_input("key", true)
 				KEY_F: fishing.secondary_action()
 				KEY_I: fishing.toggle_bag()
-				KEY_ESCAPE, KEY_BACKSPACE: fishing.leave()
+				KEY_ESCAPE, KEY_BACKSPACE: fishing.stop_fishing()
 		return
 	if event is InputEventMouseMotion:
 		mouse_aim = true
@@ -390,7 +408,7 @@ func _command(command: String) -> void:
 		"fall": actor.fall()
 		"reload": actor.reload()
 		"switch_weapon":
-			if actor.switch_weapon():
+			if _switch_demo_weapon():
 				rifle_burst_shots = 0
 				_update_ammo()
 		"fire": fire_pending = true
@@ -417,8 +435,35 @@ func _room_drops() -> Node2D:
 	return town_drops if in_town else woods_drops
 
 
-func _has_rod() -> bool:
-	return not fishing.backpack.gear_item(STARTER_GEAR.ROD).is_empty()
+func _switch_demo_weapon() -> bool:
+	if actor.fallen or actor.reload_time >= 0.0 or actor.cast_time >= 0.0:
+		return false
+	if actor.equipped == CHARACTER.Weapon.RIFLE:
+		return fishing.backpack.equip_gear(STARTER_GEAR.PISTOL)
+	if not actor.pistol_available and not actor.rod_in_hand and fishing.backpack.held_item().is_empty() \
+			and fishing.backpack.equip_gear(STARTER_GEAR.PISTOL):
+		return true
+	if not fishing.backpack.stow_held():
+		_show_fishing_notice("No room in backpack")
+		return false
+	return actor.switch_weapon()
+
+
+func _held_item_changed(item: Dictionary) -> void:
+	var kind: Variant = item.get("gear")
+	if fishing.active and kind != STARTER_GEAR.ROD:
+		if fishing.phase == LAKE_FISHING.Phase.CAUGHT:
+			woods_drops.throw_item(fishing.fish, fishing.suspended_fish_position(), fishing.cast_direction, LAKE_FISHING.LAND_SURFACE_Y, true)
+		fishing.leave(false)
+	actor.pistol_available = kind == STARTER_GEAR.PISTOL
+	actor.rod_in_hand = kind == STARTER_GEAR.ROD
+	actor.set_held_prop(item if kind == null else {})
+	actor.reload_time = -1.0
+	actor._equip(CHARACTER.Weapon.PISTOL)
+	if actor.rod_in_hand:
+		fishing._set_rod(int(item.level) - 1)
+		shore_rod_picker.select(int(item.level) - 1)
+	_update_ammo()
 
 
 func _drop_item(item: Dictionary, from_catch: bool) -> void:
@@ -428,22 +473,9 @@ func _drop_item(item: Dictionary, from_catch: bool) -> void:
 	var over_water: bool = not in_town and (fishing.active or actor.anchor_x >= LAKE_FISHING.OPEN_WATER_LEFT)
 	var at: Vector2 = actor.parts.hand.global_position
 	_room_drops().throw_item(item, at, actor.facing, LAKE_FISHING.LAND_SURFACE_Y if over_water else DECK_Y, over_water)
-	match item.get("gear"):
-		STARTER_GEAR.PISTOL:
-			actor.pistol_available = false
-			if actor.equipped == CHARACTER.Weapon.PISTOL:
-				actor.reload_time = -1.0
-				actor.weapon.hide()
-		STARTER_GEAR.ROD:
-			if fishing.active:
-				if fishing.phase == LAKE_FISHING.Phase.CAUGHT:
-					woods_drops.throw_item(fishing.fish, fishing.suspended_fish_position(), fishing.cast_direction, LAKE_FISHING.LAND_SURFACE_Y, true)
-				fishing.leave()
 
 
 func _finish_pickup() -> void:
-	if pickup.item.get("gear") == STARTER_GEAR.PISTOL:
-		actor.pistol_available = true
 	_room_drops().take(pickup)
 	pickup = null
 	fishing.backpack.close()
@@ -516,10 +548,10 @@ func _update_world_action() -> void:
 	backpack_button.disabled = actor.fallen
 	crouch_button.disabled = actor.fallen or fishing.backpack.visible
 	crouch_button.button_pressed = actor.crouching
-	var needs_rod := action == WorldAction.NONE and not in_town and not _has_rod()
-	fishing_button.text = "No rod" if needs_rod else ("Fish  E / X" if action == WorldAction.NONE and not in_town else "Use  E / X")
+	var needs_rod: bool = action == WorldAction.NONE and not actor.rod_in_hand
+	fishing_button.text = "Equip rod" if needs_rod else ("Cast  E / X" if action == WorldAction.NONE else "Use  E / X")
 	fishing_button.disabled = actor.fallen or fishing.backpack.visible or needs_rod \
-		or (action == WorldAction.NONE and (in_town or actor.reload_time >= 0.0))
+		or (action == WorldAction.NONE and actor.reload_time >= 0.0)
 	money_label.text = "$%d" % cash
 	if action == WorldAction.NONE:
 		return
@@ -578,13 +610,34 @@ func _update_player_health() -> void:
 
 
 func _update_ammo() -> void:
+	shore_rod_picker.visible = actor.rod_in_hand and not fishing.active
+	ammo_button.visible = not actor.rod_in_hand
+	weapon_button.visible = not actor.rod_in_hand
 	var action := "Reloading…" if actor.reload_time >= 0.0 else "Reload R / LB"
 	ammo_button.text = "%d / %d   %s" % [actor.rounds_in_magazine, actor.magazine_capacity(), action]
 	var weapon_name := "G3" if actor.equipped == CHARACTER.Weapon.RIFLE else "Pistol"
 	if actor.equipped == CHARACTER.Weapon.PISTOL and not actor.pistol_available:
 		weapon_name = "Unarmed"
-		ammo_button.text = "Pistol not in backpack"
+		ammo_button.text = "Empty hands" if actor.held_prop.texture == null else "Carrying item"
 	weapon_button.text = "%s   Q / RB" % weapon_name
+
+
+func _show_fishing_notice(message: String) -> void:
+	fishing_notice.text = message
+	fishing_notice.reset_size()
+	notice_time = 1.45
+	_update_fishing_notice(0.0)
+
+
+func _update_fishing_notice(delta: float) -> void:
+	notice_time = maxf(0.0, notice_time - delta)
+	fishing_notice.visible = notice_time > 0.0
+	if not fishing_notice.visible:
+		return
+	var anchor := Vector2(actor.anchor_x, DECK_Y - 130.0 - (1.45 - notice_time) * 28.0)
+	var screen := get_viewport().get_canvas_transform() * anchor
+	fishing_notice.position = Vector2(clampf(screen.x - fishing_notice.size.x * .5, 8.0, get_viewport_rect().size.x - fishing_notice.size.x - 8.0), screen.y)
+	fishing_notice.modulate.a = minf(1.0, notice_time / .48)
 
 
 func _fire() -> void:
@@ -697,6 +750,22 @@ func _make_controls() -> void:
 	ammo_button.pressed.connect(_command.bind("reload"))
 	layer.add_child(ammo_button)
 	combat_buttons.append(ammo_button)
+	shore_rod_picker = OptionButton.new()
+	shore_rod_picker.position = Vector2(746, 65)
+	shore_rod_picker.size = Vector2(192, 34)
+	shore_rod_picker.focus_mode = Control.FOCUS_NONE
+	for level in 3:
+		shore_rod_picker.add_item("Casting Rod · Lv. %d" % (level + 1))
+	shore_rod_picker.item_selected.connect(fishing._set_rod)
+	shore_rod_picker.hide()
+	layer.add_child(shore_rod_picker)
+	fishing_notice = Label.new()
+	fishing_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fishing_notice.add_theme_color_override("font_color", Color("#ffe3ba"))
+	fishing_notice.add_theme_color_override("font_outline_color", Color("#18212a"))
+	fishing_notice.add_theme_constant_override("outline_size", 5)
+	fishing_notice.hide()
+	layer.add_child(fishing_notice)
 	money_label = Label.new()
 	money_label.position = Vector2(35, 74)
 	money_label.add_theme_color_override("font_color", Color("#ffda88"))
@@ -760,6 +829,7 @@ func _draw() -> void:
 
 
 func _self_test() -> void:
+	fishing.backpack.equip_gear(STARTER_GEAR.PISTOL)
 	var deer := animal
 	var ticks := Engine.physics_ticks_per_second / 60
 	actor.cast()
@@ -1041,7 +1111,7 @@ func _check_town_wildlife() -> String:
 func _check_gear_inventory() -> String:
 	var dt := 1.0 / Engine.physics_ticks_per_second
 	var bag: Panel = fishing.backpack
-	actor._equip(CHARACTER.Weapon.PISTOL)
+	bag.stow_held()
 	for kind in [STARTER_GEAR.PISTOL, STARTER_GEAR.ROD]:
 		var is_rod: bool = kind == STARTER_GEAR.ROD
 		var cell := Vector2i(0 if is_rod else 4, 2)
@@ -1054,13 +1124,21 @@ func _check_gear_inventory() -> String:
 			bag.rotate()
 			if bag.footprint() != Vector2i(1, 4) or bag.can_place():
 				return "The starter rod rotates as a straight strip, which is too tall for this bag."
+		bag.close()
+		bag.open()
+		bag.cursor = cell
+		bag.use_selected()
+		if bag.held_item().get("gear") != kind or not bag.gear_item(kind).is_empty():
+			return "Equipping an item must move it from the grid into the hand."
+		if is_rod != actor.rod_in_hand or (not is_rod and not actor.pistol_available):
+			return "Equipping starter gear must update the actor's held tool."
 		bag.drop_selection()
 		if not bag.gear_item(kind).is_empty():
 			return "Dropped gear must be removed from the bag."
 		if is_rod:
 			_enter_fishing()
 			if fishing.active:
-				return "Fishing must require the rod in the backpack."
+				return "Fishing must require a rod in hand."
 		elif not actor.empty_handed() or actor.fire_weapon():
 			return "Dropping the equipped pistol must leave the player empty-handed."
 		var drop: DROPPED_ITEMS.Drop = woods_drops.drops.back()
@@ -1076,7 +1154,7 @@ func _check_gear_inventory() -> String:
 			return "Picking up the gear must restore its bag entry exactly once."
 		actor.anchor_x = CHARACTER.START_X
 		actor.advance(dt, 0.0)
-	return "" if actor.pistol_available and _has_rod() else "Recovered gear must be available again."
+	return ""
 
 
 func _check_inventory_drops() -> String:
@@ -1277,27 +1355,41 @@ func _check_lake_fishing() -> String:
 	_select_target(Target.DEER)
 	var dt := 1.0 / Engine.physics_ticks_per_second
 	var ticks := Engine.physics_ticks_per_second
+	actor.anchor_x = 790.0
+	_command("cast")
+	if fishing.active:
+		return "A packed rod must be equipped before casting."
+	if not fishing.backpack.equip_gear(STARTER_GEAR.ROD):
+		return "The casting rod could not be equipped from the grid."
 	var gear_count: int = fishing.backpack.items.size()
 	for position: float in [CHARACTER.START_X, 664.0, CHARACTER.STAGE_RIGHT - 15.0]:
 		actor.anchor_x = position
+		actor.facing = 1.0 if position < 1000.0 else -1.0
 		camera.position.x = clampf(position + 180.0, HALF_VIEW, STAGE_WIDTH - HALF_VIEW)
 		var original_camera := camera.position
 		_command("cast")
-		if not fishing.active or not actor.fishing_stance or actor.cast_time < 0.0 or actor.weapon.visible:
+		if not fishing.active or actor.fishing_stance or actor.cast_time < 0.0 or actor.weapon.visible:
 			return "The fishing action did not cast directly in the play area."
 		if not is_equal_approx(actor.anchor_x, position) or not camera.position.is_equal_approx(original_camera) or not animal.visible:
 			return "Starting fishing must preserve the current character, animal and camera view."
-		if fishing.cast_point.x < LAKE_FISHING.OPEN_WATER_LEFT or fishing.cast_point.x > CHARACTER.STAGE_RIGHT:
-			return "A cast at a stage edge did not land in visible water."
-		if fishing.cast_point.y <= fishing.landing_point.y or fishing.cast_point.y - DECK_Y < 80.0:
+		for tick in ticks:
+			if fishing.active:
+				_advance_fishing(dt)
+		if position < LAKE_FISHING.OPEN_WATER_LEFT:
+			if fishing.active or actor.fishing_stance or not actor.rod_in_hand or fishing_notice.text != "No fishing spot":
+				return "A dry cast must show a brief warning and return the rod to hand."
+			continue
+		if not fishing.active or not actor.fishing_stance or not fishing.ui.visible \
+				or fishing.cast_point.y <= fishing.landing_point.y or fishing.cast_point.y - DECK_Y < 80.0:
 			return "The float must land well in front of the pier."
 		fishing.leave()
 		if not is_equal_approx(actor.anchor_x, position):
 			return "Leaving fishing moved the player."
-	actor.anchor_x = CHARACTER.START_X
-	_enter_fishing()
-	fishing._reset_line()
-	actor.cast_time = -1.0
+	actor.anchor_x = 790.0
+	actor.facing = 1.0
+	var retrieval_error := _check_empty_retrieval(dt, ticks)
+	if not retrieval_error.is_empty():
+		return retrieval_error
 	for level in range(1, 4):
 		var species: Dictionary = LAKE_FISHING.FISH[level - 1]
 		var small := LAKE_FISHING.size_catch(species, .2)
@@ -1335,22 +1427,24 @@ func _check_lake_fishing() -> String:
 	for outcome in ["miss", "snap", "slack", "keep", "release", "drop"]:
 		var medium_catch: bool = outcome in ["keep", "drop"]
 		fishing._set_rod(int(medium_catch))
-		fishing.set_action_input("test", true)
-		fishing.set_action_input("test", false)
+		_enter_fishing()
 		if actor.cast_time < 0.0 or fishing.phase != LAKE_FISHING.Phase.CASTING:
 			return "The lake action did not start the casting animation."
-		fishing.fish = LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .7 if medium_catch else .2)
-		for tick in 6 * ticks:
+		for tick in ticks * 2:
+			if fishing.phase == LAKE_FISHING.Phase.WAITING:
+				fishing.wait_time = 0.0
 			_advance_fishing(dt)
 			if fishing.phase == LAKE_FISHING.Phase.BITE:
 				break
-		if fishing.phase != LAKE_FISHING.Phase.BITE or fishing.fish.label != "Lake Perch":
+		if fishing.phase != LAKE_FISHING.Phase.BITE:
 			return "A cast with the first rod did not reach a perch bite."
+		fishing.fish = LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .7 if medium_catch else .2)
 		if outcome == "miss":
 			for tick in ceili(1.2 * ticks):
 				_advance_fishing(dt)
-			if fishing.phase != LAKE_FISHING.Phase.READY or not fishing.prompt.text.contains("Missed"):
+			if fishing.phase != LAKE_FISHING.Phase.WAITING or not fishing.prompt.text.contains("Missed"):
 				return "The hook timing window never expired."
+			fishing.leave()
 			continue
 		fishing.set_action_input("test", true)
 		for tick in ticks / 2:
@@ -1375,6 +1469,7 @@ func _check_lake_fishing() -> String:
 			var slack_error := _check_slack_line(dt, ticks)
 			if not slack_error.is_empty():
 				return slack_error
+			fishing.leave()
 			continue
 		if outcome == "snap":
 			fishing.tension = 99.9
@@ -1476,8 +1571,37 @@ func _check_lake_fishing() -> String:
 	if not difficulty_error.is_empty():
 		return difficulty_error
 	fishing.leave()
-	if fishing.active or actor.fishing_stance or not is_equal_approx(actor.anchor_x, CHARACTER.START_X):
+	if fishing.active or actor.fishing_stance or not is_equal_approx(actor.anchor_x, 790.0):
 		return "Leaving fishing changed the player's position or stance."
+	return ""
+
+
+func _check_empty_retrieval(dt: float, ticks: int) -> String:
+	_enter_fishing()
+	for tick in 6 * ticks:
+		_advance_fishing(dt)
+	if fishing.phase != LAKE_FISHING.Phase.WAITING or fishing.wait_time < LAKE_FISHING.FIRST_BITE_DELAY.x:
+		return "A fresh cast must give the float a longer wait before the first bite roll."
+	fishing.set_action_input("retrieve", true)
+	for tick in ticks / 3:
+		_advance_fishing(dt)
+	if not fishing.pulling or fishing.progress <= 0.0 or fishing.wake_ripples.is_empty():
+		return "Reeling before a bite must pull the float and move its wake."
+	for tick in ticks / 2:
+		fishing.wait_time = 0.0
+		_advance_fishing(dt)
+		if fishing.phase == LAKE_FISHING.Phase.BITE:
+			break
+	if fishing.phase != LAKE_FISHING.Phase.BITE:
+		return "A bite must remain possible during an empty retrieve."
+	fishing.set_action_input("retrieve", false)
+	fishing.stop_fishing()
+	for tick in 3 * ticks:
+		_advance_fishing(dt)
+		if not fishing.active:
+			break
+	if fishing.active or actor.fishing_stance or not actor.rod_in_hand:
+		return "Fishing must release movement once the whole line returns to the rod in hand."
 	return ""
 
 
@@ -1505,7 +1629,7 @@ func _check_slack_line(dt: float, ticks: int) -> String:
 		return "Recovering the line must restart the full slack grace period."
 	for tick in ceili(.5 * ticks):
 		_advance_fishing(dt)
-	if fishing.phase != LAKE_FISHING.Phase.READY or not fishing.prompt.text.contains("Fish escaped"):
+	if fishing.phase != LAKE_FISHING.Phase.WAITING or not fishing.prompt.text.contains("Fish escaped"):
 		return "The fish must escape after the line stays slack through the warning."
 	return ""
 
@@ -1517,7 +1641,10 @@ func _check_fishing_difficulty() -> String:
 	var weak_tension := 0.0
 	var weak_progress := 0.0
 	for rod_level in [1, 2]:
+		_enter_fishing()
 		fishing._reset_line()
+		actor.cast_time = -1.0
+		actor.fishing_stance = true
 		fishing._set_rod(rod_level - 1)
 		fishing.fish = perch
 		fishing._set_phase(LAKE_FISHING.Phase.REELING)
@@ -1540,7 +1667,11 @@ func _check_fishing_difficulty() -> String:
 			return "Holding the reel on an under-level rod should snap the line before landing the fish."
 		if rod_level == 2 and fishing.phase != LAKE_FISHING.Phase.CAUGHT:
 			return "A matching rod should land the same perch on continuous reeling."
+		fishing.leave()
+	_enter_fishing()
 	fishing._reset_line()
+	actor.cast_time = -1.0
+	actor.fishing_stance = true
 	fishing._set_rod(0)
 	fishing.fish = perch
 	fishing._set_phase(LAKE_FISHING.Phase.REELING)
