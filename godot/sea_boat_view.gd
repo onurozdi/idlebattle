@@ -1,9 +1,11 @@
 extends Node2D
 
 const MODEL_PATH := "res://assets/starter-skiff.glb"
+const HELMSMAN_PATH := "res://assets/skiff-helmsman.glb"
 const TEXTURE_SIZE := 104
 const CAMERA_AT := Vector3(0.0, 200.0, 211.0)
-const PROP_DISTANCE := 38.0
+const HULL_SCALE := .90
+const PROP_DISTANCE := 38.0 * HULL_SCALE
 
 var _viewport: SubViewport
 var _boat: Node3D
@@ -21,7 +23,10 @@ func _ready() -> void:
 
 	var model: PackedScene = load(MODEL_PATH)
 	_boat = model.instantiate()
+	_boat.scale = Vector3.ONE * HULL_SCALE
 	_viewport.add_child(_boat)
+	var helmsman: PackedScene = load(HELMSMAN_PATH)
+	_boat.add_child(helmsman.instantiate())
 	var camera := Camera3D.new()
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	camera.size = TEXTURE_SIZE
