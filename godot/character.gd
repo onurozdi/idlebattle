@@ -13,6 +13,8 @@ const SHIN := 19.0
 const ARM := 15.0
 const FOREARM := 14.0
 const CAST_LENGTH := .87
+const CAST_WINDUP_TIME := .35
+const CAST_RELEASE_TIME := .49
 const MAGAZINE_CAPACITY := 12
 const RIFLE_CAPACITY := 30
 const RELOAD_DURATION := .82
@@ -38,7 +40,7 @@ const FALL_REST_BLEND := .32
 const CAST_KEYS := [
 	Vector4(0, .13, -1.32, -.57),
 	Vector4(.17, -.60, -1.85, -1.35),
-	Vector4(.35, -2.30, -.83, -2.03),
+	Vector4(CAST_WINDUP_TIME, -2.30, -.83, -2.03),
 	Vector4(.46, -2.04, -.02, -1.55),
 	Vector4(.60, -1.51, -.04, -.22),
 	Vector4(.72, -1.30, -.15, .19),
@@ -82,6 +84,8 @@ var rest_floor_offset := 0.0
 var rest_joint_angles := PackedVector2Array()
 var fall_rng := RandomNumberGenerator.new()
 var cast_time := -1.0
+var cast_winding_up := false
+var cast_drawback := 0.0
 var gait_phase := 0.0
 var gait_weight := 0.0
 var run_blend := 1.0
@@ -248,11 +252,19 @@ func _part(key: String, tile: int, size: Vector2, pivot: Vector2, shape_center: 
 	parts[key] = body
 
 
-func cast() -> bool:
+func cast(hold_for_release := false) -> bool:
 	if not fallen and cast_time < 0.0 and reload_time < 0.0:
 		cast_time = 0.0
+		cast_winding_up = hold_for_release
+		cast_drawback = 0.0
 		return true
 	return false
+
+
+func stop_cast() -> void:
+	cast_time = -1.0
+	cast_winding_up = false
+	cast_drawback = 0.0
 
 
 func reload() -> void:
@@ -299,6 +311,8 @@ func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_R
 	else:
 		move_speed = 0.0
 		cast_time += delta
+		if cast_winding_up:
+			cast_time = minf(cast_time, CAST_WINDUP_TIME)
 	var next_x := anchor_x + move_speed * delta
 	anchor_x = clampf(next_x, left, right)
 	if not is_equal_approx(anchor_x, next_x):
@@ -310,7 +324,7 @@ func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_R
 	gait_weight = move_toward(gait_weight, float(not is_zero_approx(move_speed)), delta * 10.0)
 	_pose(delta)
 	if cast_time >= CAST_LENGTH:
-		cast_time = -1.0
+		stop_cast()
 	queue_redraw()
 
 
@@ -508,7 +522,9 @@ func _cast_pose() -> Vector4:
 		var later: Vector4 = CAST_KEYS[i]
 		if later.x >= cast_time:
 			var earlier: Vector4 = CAST_KEYS[i - 1]
-			return earlier.lerp(later, smoothstep(earlier.x, later.x, cast_time))
+			var key := earlier.lerp(later, smoothstep(earlier.x, later.x, cast_time))
+			var follow_through := 1.0 - smoothstep(CAST_WINDUP_TIME, CAST_RELEASE_TIME, cast_time)
+			return key + Vector4(0.0, -.20, .12, -.24) * cast_drawback * follow_through
 	return CAST_KEYS.back()
 
 
@@ -611,7 +627,7 @@ func fall(push_direction := 0.0) -> void:
 	if fallen:
 		return
 	fallen = true
-	cast_time = -1
+	stop_cast()
 	reload_time = -1.0
 	fishing_stance = false
 	held_prop.hide()
@@ -770,7 +786,7 @@ func reset_pose() -> void:
 	fall_time = 0.0
 	grounded_time = 0.0
 	rest_elapsed = -1.0
-	cast_time = -1.0
+	stop_cast()
 	fishing_stance = false
 	crouching = false
 	crouch_blend = 0.0

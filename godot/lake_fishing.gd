@@ -8,18 +8,20 @@ const INVENTORY_ART := preload("res://assets/inventory-art.webp")
 const FISH_FIGHT := preload("res://fish_fight.gd")
 const FISHING_BACKPACK := preload("res://fishing_backpack.gd")
 const FISHING_REEL := preload("res://fishing_reel.gd")
+const CHARACTER := preload("res://character.gd")
 const STARTER_GEAR := preload("res://starter_gear.gd")
 const WATER_SPLASH := preload("res://water_splash.gd")
 const CAST_SURFACE_Y := 468.0
 const LAND_SURFACE_Y := 449.0
 const OPEN_WATER_LEFT := 500.0
 const CAST_RANGE := 294.0
+const CAST_HOLD_LIMIT := 5.0
 const CAST_ARC_HEIGHT := 76.0
 const LAND_NEAR := 95.0
 const HANG_LENGTH := 49.0
 const SWING_GRAVITY := 640.0
 const LIFTED_FISH_SCALE := 1.12
-const LINE_RELEASE := .49
+const LINE_RELEASE := CHARACTER.CAST_RELEASE_TIME
 const HOOK_WINDOW := 1.1
 const HOOK_DURATION := .32
 const FIRST_BITE_DELAY := Vector2(7.0, 13.0)
@@ -58,6 +60,10 @@ var time := 0.0
 var elapsed := 0.0
 var wait_time := 0.0
 var valid_cast := false
+var cast_source: Variant = null
+var cast_hold_time := 0.0
+var can_cast_into_water := false
+var cast_start_x := 0.0
 var retrieve_automatically := false
 var level := 1
 var fish: Dictionary = {}
@@ -109,8 +115,8 @@ func _ready() -> void:
 	ui.hide()
 
 
-func enter(angler: Node2D, shore_has_water: bool) -> bool:
-	if not angler.rod_in_hand or not angler.cast():
+func enter(angler: Node2D, shore_has_water: bool, source: Variant = null) -> bool:
+	if not angler.rod_in_hand or not angler.cast(source != null):
 		return false
 	actor = angler
 	active = true
@@ -121,14 +127,35 @@ func enter(angler: Node2D, shore_has_water: bool) -> bool:
 	release_splash_age = RELEASE_SPLASH_DURATION
 	_reset_line()
 	cast_direction = actor.facing
-	var x: float = actor.anchor_x
-	var end_x := x + cast_direction * CAST_RANGE
-	valid_cast = shore_has_water and minf(x, end_x) > OPEN_WATER_LEFT and maxf(x, end_x) < actor.STAGE_RIGHT
-	cast_point = Vector2(end_x, CAST_SURFACE_Y if valid_cast else actor.GROUND)
-	landing_point = Vector2(x + cast_direction * LAND_NEAR, LAND_SURFACE_Y)
+	cast_start_x = actor.anchor_x
+	cast_source = source
+	cast_hold_time = 0.0
+	can_cast_into_water = shore_has_water
+	valid_cast = false
+	if cast_source == null:
+		_release_cast()
 	_set_phase(Phase.CASTING)
 	show()
 	return true
+
+
+func _release_cast() -> void:
+	cast_source = null
+	actor.cast_winding_up = false
+	var end_x: float = cast_start_x + cast_direction * CAST_RANGE * (1.0 + actor.cast_drawback)
+	valid_cast = can_cast_into_water and minf(cast_start_x, end_x) > OPEN_WATER_LEFT and maxf(cast_start_x, end_x) < actor.STAGE_RIGHT
+	cast_point = Vector2(end_x, CAST_SURFACE_Y if valid_cast else actor.GROUND)
+	landing_point = Vector2(cast_start_x + cast_direction * LAND_NEAR, LAND_SURFACE_Y)
+
+
+func _advance_cast_charge(delta: float) -> void:
+	time = minf(time, CHARACTER.CAST_WINDUP_TIME)
+	cast_hold_time = minf(cast_hold_time + delta, CAST_HOLD_LIMIT)
+	if is_equal_approx(cast_hold_time, CAST_HOLD_LIMIT):
+		cast_hold_time = CAST_HOLD_LIMIT
+	actor.cast_drawback = clampf(inverse_lerp(CHARACTER.CAST_WINDUP_TIME, CAST_HOLD_LIMIT, cast_hold_time), 0.0, 1.0)
+	if cast_hold_time >= CAST_HOLD_LIMIT:
+		_release_cast()
 
 
 func leave(close_bag := true) -> void:
@@ -137,9 +164,10 @@ func leave(close_bag := true) -> void:
 	active = false
 	phase = Phase.READY
 	time = 0.0
+	cast_source = null
 	held.clear()
 	actor.fishing_stance = false
-	actor.cast_time = -1.0
+	actor.stop_cast()
 	actor.rod_lift = 0.0
 	actor.rod_load = 0.0
 	actor.reel_turn = 0.0
@@ -159,6 +187,10 @@ func _process(delta: float) -> void:
 
 
 func set_action_input(source: Variant, down: bool) -> void:
+	if phase == Phase.CASTING:
+		if not down and cast_source != null and cast_source == source:
+			_release_cast()
+		return
 	if not down:
 		held.erase(source)
 	elif not held.has(source):
@@ -285,6 +317,8 @@ func _wait_on_water(delta: float) -> void:
 
 func advance(delta: float) -> void:
 	time += delta
+	if phase == Phase.CASTING and cast_source != null:
+		_advance_cast_charge(delta)
 	elapsed += delta
 	splash = maxf(0.0, splash - delta)
 	release_splash_age = minf(RELEASE_SPLASH_DURATION, release_splash_age + delta)

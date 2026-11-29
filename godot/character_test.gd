@@ -179,9 +179,11 @@ func _physics_process(delta: float) -> void:
 					var command: String = PAD_ACTIONS[control]
 					if control == JOY_BUTTON_LEFT_SHOULDER and actor.rod_in_hand:
 						command = "drag"
-					_command(command)
+					_command(command, pad)
 			pad_buttons[key] = down
 		_set_fire_input(pad, Input.get_joy_axis(pad, JOY_AXIS_TRIGGER_RIGHT) > .45)
+	if fishing.active:
+		return
 	var bag_open: bool = fishing.backpack.visible
 	var wants_fire: bool = not in_town and not bag_open and (fire_pending or (actor.equipped == CHARACTER.Weapon.RIFLE and not held_fire.is_empty()))
 	actor.aim = aim_point
@@ -243,8 +245,8 @@ func _demo_visibility_changed() -> void:
 	fishing._update_reel_indicator()
 
 
-func _enter_fishing() -> void:
-	if fishing.active or not fishing.enter(actor, not in_town):
+func _enter_fishing(source: Variant = null) -> void:
+	if fishing.active or not fishing.enter(actor, not in_town, source):
 		return
 	fire_pending = false
 	held_fire.clear()
@@ -352,7 +354,10 @@ func _set_fire_input(source: Variant, pressed: bool) -> void:
 func _on_joy_connection_changed(device: int, connected: bool) -> void:
 	if not connected:
 		_set_fire_input(device, false)
-		fishing.set_action_input(device, false)
+		if fishing.cast_source == device:
+			fishing.stop_fishing()
+		else:
+			fishing.set_action_input(device, false)
 
 
 func _notification(what: int) -> void:
@@ -362,6 +367,8 @@ func _notification(what: int) -> void:
 		rifle_burst_shots = 0
 		if fishing != null:
 			fishing.held.clear()
+			if fishing.cast_source != null:
+				fishing.stop_fishing()
 
 
 func _input(event: InputEvent) -> void:
@@ -431,7 +438,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		_set_fire_input("mouse", true)
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.physical_keycode:
-			KEY_E: _command("cast")
+			KEY_E: _command("cast", "key")
 			KEY_F: _command("fall")
 			KEY_R: _command("reload")
 			KEY_Q: _command("switch_weapon")
@@ -447,7 +454,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_4: _select_target(3)
 
 
-func _command(command: String) -> void:
+func _command(command: String, source: Variant = null) -> void:
 	if command == "demo":
 		_toggle_demo()
 		return
@@ -469,7 +476,7 @@ func _command(command: String) -> void:
 	if in_town and command in ["fall", "reload", "switch_weapon", "fire"]:
 		return
 	match command:
-		"cast": _use_world_action()
+		"cast": _use_world_action(source)
 		"drag":
 			fishing.cycle_drag()
 			_update_world_action()
@@ -565,7 +572,7 @@ func _world_action() -> WorldAction:
 	return WorldAction.NONE
 
 
-func _use_world_action() -> void:
+func _use_world_action(source: Variant = null) -> void:
 	match _world_action():
 		WorldAction.TOWN: _switch_room(true)
 		WorldAction.WOODS: _switch_room(false)
@@ -576,7 +583,7 @@ func _use_world_action() -> void:
 		WorldAction.SELL:
 			cash += fishing.backpack.sell_fish()
 			_update_world_action()
-		WorldAction.NONE: _enter_fishing()
+		WorldAction.NONE: _enter_fishing(source)
 
 
 func _switch_room(to_town: bool) -> void:
@@ -847,7 +854,8 @@ func _make_controls() -> void:
 	shoot_button.button_up.connect(_set_fire_input.bind("button", false))
 	ammo_button = _hud_button("", _command.bind("reload"), panel)
 	weapon_button = _hud_button("", _command.bind("switch_weapon"), panel)
-	fishing_button = _hud_button("Cast  E / X", _command.bind("cast"), panel)
+	fishing_button = _hud_button("Cast  E / X", Callable(), panel)
+	fishing_button.button_down.connect(_command.bind("cast", "button"))
 	for button in [weapon_button, ammo_button, shoot_button, fishing_button]:
 		button.add_theme_font_size_override("font_size", 12)
 		actions.add_child(button)
@@ -1623,7 +1631,9 @@ func _check_lake_fishing() -> String:
 			return "Leaving fishing moved the player."
 	actor.anchor_x = 790.0
 	actor.facing = 1.0
-	var retrieval_error := _check_empty_retrieval(dt, ticks)
+	var retrieval_error := _check_cast_charge(dt, ticks)
+	if retrieval_error.is_empty():
+		retrieval_error = _check_empty_retrieval(dt, ticks)
 	if not retrieval_error.is_empty():
 		return retrieval_error
 	for level in range(1, 4):
@@ -1822,6 +1832,57 @@ func _check_lake_fishing() -> String:
 	fishing.leave()
 	if fishing.active or actor.fishing_stance or not is_equal_approx(actor.anchor_x, 790.0):
 		return "Leaving fishing changed the player's position or stance."
+	return ""
+
+
+func _check_cast_charge(dt: float, ticks: int) -> String:
+	var key := InputEventKey.new()
+	key.physical_keycode = KEY_E
+	key.pressed = true
+	var release_key := key.duplicate() as InputEventKey
+	release_key.pressed = false
+	_unhandled_input(key)
+	for tick in 12:
+		_advance_fishing(dt)
+	_input(release_key)
+	if actor.cast_winding_up or not is_equal_approx(fishing.cast_point.x - actor.anchor_x, LAKE_FISHING.CAST_RANGE):
+		return "A quick tap must keep the standard casting animation and range."
+	fishing.leave()
+	_unhandled_input(key)
+	for tick in ceili(CHARACTER.CAST_WINDUP_TIME * ticks):
+		_advance_fishing(dt)
+	var raised_arm: float = actor.parts.near_arm.rotation
+	var half_charge_time := lerpf(CHARACTER.CAST_WINDUP_TIME, LAKE_FISHING.CAST_HOLD_LIMIT, .5)
+	for tick in roundi((half_charge_time - CHARACTER.CAST_WINDUP_TIME) * ticks):
+		_advance_fishing(dt)
+	if not actor.cast_winding_up or not is_equal_approx(actor.cast_time, CHARACTER.CAST_WINDUP_TIME) \
+			or not is_equal_approx(fishing.time, CHARACTER.CAST_WINDUP_TIME) or actor.parts.near_arm.rotation > raised_arm - .08:
+		return "Holding cast must gradually draw the raised arm back while keeping the float in hand."
+	fishing.set_action_input("button", false)
+	if not actor.cast_winding_up:
+		return "Releasing another input must not fire a held cast."
+	_input(release_key)
+	if not is_equal_approx(fishing.cast_point.x - actor.anchor_x, LAKE_FISHING.CAST_RANGE * 1.5):
+		return "Letting go halfway through the charge must cast one and a half times as far."
+	fishing.leave()
+	actor.anchor_x = 1304.0
+	actor.facing = -1.0
+	_command("cast", 0)
+	for tick in roundi(LAKE_FISHING.CAST_HOLD_LIMIT * ticks) - 1:
+		_advance_fishing(dt)
+	if not actor.cast_winding_up:
+		return "The maximum-range cast must wait for the full five-second hold."
+	_advance_fishing(dt)
+	if actor.cast_winding_up or not is_equal_approx(actor.anchor_x - fishing.cast_point.x, LAKE_FISHING.CAST_RANGE * 2.0):
+		return "Five seconds must automatically release one cast at twice the range, including facing left."
+	for tick in ticks:
+		_advance_fishing(dt)
+	if fishing.phase != LAKE_FISHING.Phase.WAITING or not is_zero_approx(fishing.progress):
+		return "Keeping the cast button held after automatic release must not recast or reel in."
+	fishing.set_action_input(0, false)
+	fishing.leave()
+	actor.anchor_x = 790.0
+	actor.facing = 1.0
 	return ""
 
 

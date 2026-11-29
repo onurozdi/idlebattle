@@ -16,6 +16,8 @@ Small, medium, and trophy Perch weigh 0.24, 0.66, and 1.45 kg and sell for $14, 
 
 Use G/LB or click the reel to cycle 40%, 60%, and 80% with the rod in hand or the line in the water. The reel's outer arc shows tension. A run pays out line only when the fish overcomes the selected drag setting. Trophy fish run as soon as they are hooked, including close to the pier. Reeling during a run adds tension, especially with a rod below the fish's level. Between runs the tension eases when you release the reel. If the fish reaches the bank or gets 20 m away, the line breaks and the angler can cast again.
 
+Tap Cast/E/X for the standard cast. Hold it to draw the rod farther back, then release to cast at the charged distance. At five seconds the rod casts automatically at twice the standard distance.
+
 Open the demo panel with Tab or the controller's Start button. Use the arrow keys or D-pad to choose a row and E/X to apply it. Rod and animal selection live there, separate from the location, health, and money HUD.
 
 Walk to the left edge of the woods and use E/X to enter Harbor Town. The right edge of town leads back to the woods. The fish market buys fish stored in the backpack. Living wildlife returns to its starting position and heals over the same travel time while you are in town. Toggle crouch with C/L3 to walk slowly and halve the distance at which bears, boars, and snakes notice you. Shots still provoke them.
