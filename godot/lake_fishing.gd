@@ -4,6 +4,7 @@ signal leave_requested
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
 const FISHING_BACKPACK := preload("res://fishing_backpack.gd")
+const WATER_SPLASH := preload("res://water_splash.gd")
 const CAST_SURFACE_Y := 468.0
 const LAND_SURFACE_Y := 449.0
 const OPEN_WATER_LEFT := 500.0
@@ -19,7 +20,7 @@ const HOOK_DURATION := .32
 const LINE_WARNING_DURATION := 1.5
 const SLACK_WARNING_DELAY := 1.0
 const LAND_DURATION := .54
-const RELEASE_SPLASH_DURATION := .72
+const RELEASE_SPLASH_DURATION := WATER_SPLASH.DURATION
 const RIPPLE_LIFETIME := .88
 const RIPPLE_SPACING := 6.0
 const METER_BORDER := Color("#f1c674")
@@ -379,7 +380,7 @@ func _draw() -> void:
 	if not active:
 		return
 	if release_splash_age < RELEASE_SPLASH_DURATION:
-		_draw_release_splash()
+		WATER_SPLASH.draw(self, release_splash_at, release_splash_age, release_splash_scale)
 	if phase == Phase.READY or (phase == Phase.CASTING and time < LINE_RELEASE):
 		return
 	var tip: Vector2 = actor.rod.line_tip()
@@ -450,22 +451,6 @@ func _draw_wave_crest(center: Vector2, radius: Vector2, span: Vector2, offset: f
 	draw_polyline(points, color, width, true)
 
 
-func _draw_release_splash() -> void:
-	var fraction := release_splash_age / RELEASE_SPLASH_DURATION
-	var fade := 1.0 - fraction
-	var radius := lerpf(4.0, 42.0, pow(fraction, .65)) * release_splash_scale
-	_draw_wave_crest(release_splash_at, Vector2(radius, radius * .28), Vector2(0.0, TAU), 2.0, Color(.64, .87, .91, fade * .82), 1.4)
-	_draw_wave_crest(release_splash_at, Vector2(radius * .65, radius * .17), Vector2(0.0, TAU), 5.0, Color(.85, .97, .94, fade * .92), 1.1)
-	for index in 10:
-		var spread := (index - 4.5) * 17.0
-		var lift := 100.0 + (index * 7 % 5) * 19.0
-		var height := (-lift + 320.0 * release_splash_age) * release_splash_age
-		if height >= 0.0:
-			continue
-		var droplet := release_splash_at + Vector2(spread * release_splash_age, height) * release_splash_scale
-		draw_rect(Rect2(droplet.round(), Vector2(2, 2 + index % 2)), Color(.79, .96, 1.0, fade))
-
-
 func _fish_angle() -> float:
 	var spin := cast_direction * time * 2.8 if phase == Phase.RELEASING else 0.0
 	return PI * .5 - swing_angle + spin + sin(elapsed * 14.0) * .065
@@ -520,7 +505,6 @@ func _make_ui() -> void:
 	reel_meter = _add_meter(meters, "Reel progress", Color("#78bda9"))
 	backpack = FISHING_BACKPACK.new()
 	backpack.catch_placed.connect(func(label: String): _reset_line("%s kept" % label))
-	backpack.catch_dropped.connect(secondary_action)
 	ui.add_child(backpack)
 
 

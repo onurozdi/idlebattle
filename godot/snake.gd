@@ -5,6 +5,7 @@ signal bite_hit(damage: int)
 const TEXTURE := preload("res://assets/wildlife.webp")
 const HIT_MARK := preload("res://hit_mark.gd")
 const TARGET_HEALTH := preload("res://target_health.gd")
+const WILDLIFE_RETURN := preload("res://wildlife_return.gd")
 const METRE := preload("res://world_units.gd").METRE
 const GROUND := 378.0
 const SPAWN_X := 940.0
@@ -45,6 +46,8 @@ var hunter_active := true
 var aggro := false
 var attack_time := -1.0
 var lane := SPAWN_X
+var detection_scale := 1.0
+var homecoming := WILDLIFE_RETURN.new()
 var facing := -1.0
 var speed := 0.0
 var slither_phase := 0.0
@@ -134,6 +137,8 @@ func reset_pose() -> void:
 	attack_time = -1.0
 	bite_connected = false
 	lane = SPAWN_X
+	detection_scale = 1.0
+	homecoming.progress = 1.0
 	facing = -1.0
 	patrol_direction = facing
 	speed = 0.0
@@ -161,13 +166,41 @@ func advance(delta: float, hunter_x: float) -> void:
 	bite_to = head.to_global(MOUTH)
 
 
+func begin_return_home() -> void:
+	if fallen:
+		return
+	aggro = false
+	attack_time = -1.0
+	bite_connected = false
+	speed = 0.0
+	homecoming.begin(lane, SPAWN_X, health, PATROL_SPEED)
+
+
+func return_home(delta: float) -> void:
+	if fallen or homecoming.progress >= 1.0:
+		return
+	var next := homecoming.advance(delta)
+	var travel := next - lane
+	if not is_zero_approx(travel):
+		facing = signf(travel)
+	speed = travel / delta if homecoming.progress < 1.0 else 0.0
+	lane = next
+	slither_phase += absf(travel) * .12
+	health = lerpf(homecoming.start_health, MAX_HEALTH, homecoming.progress)
+	health_meter.value = health
+	health_meter.visible = health < MAX_HEALTH
+	_pose()
+	bite_to = head.to_global(MOUTH)
+	bite_from = bite_to
+
+
 func _crawl(delta: float, hunter_x: float) -> void:
 	var separation := hunter_x - lane
 	if lane <= SPAWN_X - PATROL_HALF_WIDTH:
 		patrol_direction = 1.0
 	elif lane >= SPAWN_X + PATROL_HALF_WIDTH:
 		patrol_direction = -1.0
-	if hunter_active and absf(separation) <= ALERT_RANGE:
+	if hunter_active and absf(separation) <= ALERT_RANGE * detection_scale:
 		aggro = true
 	var approaching := hunter_active and aggro
 	var direction := signf(separation) if approaching and not is_zero_approx(separation) else patrol_direction

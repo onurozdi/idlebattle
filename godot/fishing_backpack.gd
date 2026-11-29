@@ -1,7 +1,8 @@
 extends Panel
 
 signal catch_placed(label: String)
-signal catch_dropped
+signal ground_placed
+signal item_dropped(item: Dictionary, from_catch: bool)
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
 const GRID_SIZE := Vector2i(5, 3)
@@ -13,6 +14,7 @@ var pending: Dictionary = {}
 var cursor := Vector2i.ZERO
 var vertical := false
 var moving_index := -1
+var pending_ground := false
 var summary: Label
 var footprint_label: Label
 var rotate_button: Button
@@ -37,14 +39,15 @@ func _ready() -> void:
 	footprint_label.add_theme_color_override("font_color", Color("#b7d2dc"))
 	rotate_button = _button("Rotate  R / RB", Vector2(20, 274), 124, rotate)
 	place_button = _button("Place  E / X", Vector2(152, 274), 120, confirm)
-	drop_button = _button("Drop", Vector2(280, 274), 108, _drop_catch)
+	drop_button = _button("Drop  F / B", Vector2(280, 274), 108, drop_selection)
 	_refresh()
 	hide()
 
 
-func open_catch(fish: Dictionary) -> void:
+func open_catch(fish: Dictionary, from_ground := false) -> void:
 	pending = fish
 	moving_index = -1
+	pending_ground = from_ground
 	cursor = Vector2i.ZERO
 	vertical = false
 	open()
@@ -58,6 +61,7 @@ func open() -> void:
 func close() -> void:
 	pending = {}
 	moving_index = -1
+	pending_ground = false
 	hide()
 
 
@@ -87,15 +91,19 @@ func confirm() -> void:
 	if not can_place():
 		return
 	var entry := {"fish": pending, "cell": cursor, "vertical": vertical}
-	var from_lake := moving_index < 0
-	if from_lake:
+	var from_lake := moving_index < 0 and not pending_ground
+	var from_ground := pending_ground
+	if moving_index < 0:
 		items.append(entry)
 	else:
 		items[moving_index] = entry
 	pending = {}
 	moving_index = -1
+	pending_ground = false
 	_refresh()
-	if from_lake:
+	if from_ground:
+		ground_placed.emit()
+	elif from_lake:
 		catch_placed.emit(entry.fish.label)
 
 
@@ -129,11 +137,33 @@ func _pick_up(cell: Vector2i) -> void:
 	_refresh()
 
 
-func _drop_catch() -> void:
-	if pending.is_empty() or moving_index >= 0:
+func drop_selection() -> void:
+	if pending.is_empty() or pending_ground:
+		close()
 		return
+	var item := pending
+	var from_catch := moving_index < 0
+	if not from_catch:
+		items.remove_at(moving_index)
 	close()
-	catch_dropped.emit()
+	item_dropped.emit(item, from_catch)
+
+
+func fish_sale_value() -> int:
+	var value := 0
+	for entry in items:
+		if entry.fish.has("kg"):
+			value += int(entry.fish.price)
+	return value
+
+
+func sell_fish() -> int:
+	var value := fish_sale_value()
+	for index in range(items.size() - 1, -1, -1):
+		if items[index].fish.has("kg"):
+			items.remove_at(index)
+	_refresh()
+	return value
 
 
 func _fish_size(fish: Dictionary, rotated: bool) -> Vector2i:
@@ -168,16 +198,19 @@ func _refresh() -> void:
 	var fits := can_place()
 	rotate_button.disabled = not placing
 	place_button.disabled = not fits
-	drop_button.disabled = not placing or moving_index >= 0
+	drop_button.disabled = not placing
 	if placing:
-		summary.text = "%s · %s Lv. %d · %.2f kg · $%d" % [pending.label, pending.size_label, pending.level, pending.kg, pending.price]
+		if pending.has("kg"):
+			summary.text = "%s · %s Lv. %d · %.2f kg · $%d" % [pending.label, pending.size_label, pending.level, pending.kg, pending.price]
+		else:
+			summary.text = pending.label
 		var cells := footprint()
 		var status := "Select a cell, then Place" if fits else "Doesn't fit here"
 		var unit := "cell" if pending.cells == 1 else "cells"
 		footprint_label.text = "%d × %d · %d %s · %s" % [cells.x, cells.y, pending.cells, unit, status]
 		footprint_label.modulate = Color.WHITE if fits else Color("#ff9788")
 	else:
-		summary.text = "Select a fish to move it" if not items.is_empty() else "Empty backpack"
+		summary.text = "Select an item to move or drop it" if not items.is_empty() else "Empty backpack"
 		footprint_label.text = ""
 	queue_redraw()
 
@@ -225,12 +258,19 @@ func _draw() -> void:
 
 
 func _draw_icon(fish: Dictionary, bounds: Rect2i, rotated: bool, tint: Color) -> void:
-	var region: Rect2 = fish.region
+	var texture: Texture2D = fish.get("texture", FISH_ATLAS)
+	var region: Rect2 = fish.get("region", Rect2())
 	var center := GRID_ORIGIN + (Vector2(bounds.position) + Vector2(bounds.size) * .5) * CELL
 	var box := Vector2(fish.cells * CELL - 12.0, CELL - 8.0)
-	var size_scale := 1.0 if fish.cells == 1 else minf(1.0, fish.length_scale / 1.28)
-	var icon_scale := minf(box.x / region.size.x, box.y / region.size.y) * size_scale
-	var icon := region.size * icon_scale
+	var source_size := region.size if region.has_area() else texture.get_size()
+	var size_scale := 1.0 if fish.cells == 1 else minf(1.0, float(fish.get("length_scale", 1.28)) / 1.28)
+	var icon_scale := minf(box.x / source_size.x, box.y / source_size.y) * size_scale
+	var icon := source_size * icon_scale
 	draw_set_transform(center, PI * .5 if rotated else 0.0)
-	draw_texture_rect_region(FISH_ATLAS, Rect2(-icon * .5, icon), region, tint)
+	if region.has_area():
+		draw_texture_rect_region(texture, Rect2(-icon * .5, icon), region, tint)
+	elif fish.has("texture"):
+		draw_texture_rect(texture, Rect2(-icon * .5, icon), false, tint)
+	else:
+		draw_rect(Rect2(Vector2(-12.0, -8.0), Vector2(24.0, 16.0)), Color(.64, .45, .29, tint.a))
 	draw_set_transform(Vector2.ZERO)

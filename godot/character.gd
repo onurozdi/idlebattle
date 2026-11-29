@@ -21,6 +21,7 @@ const WEAPON_CAPACITIES := [MAGAZINE_CAPACITY, RIFLE_CAPACITY]
 const RUN_SPEED := 155.0
 const ACCELERATION := 930.0
 const WALK_HEALTH_THRESHOLD := 50
+const CROUCH_SPEED_SCALE := .36
 const WALK_STRIDE := 55.0
 const RUN_STRIDE := 96.0
 const BOOT_SIZE := Vector2(20, 16)
@@ -91,6 +92,9 @@ const STAGE_RIGHT := STAGE_WIDTH - 33.0
 var anchor_x := START_X
 var move_speed := 0.0
 var fishing_stance := false
+var holstered := false
+var crouching := false
+var crouch_blend := 0.0
 var rod_lift := 0.0
 var rod_load := 0.0
 var reel_turn := 0.0
@@ -251,10 +255,16 @@ func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_R
 		if reload_time >= _reload_duration():
 			magazine_rounds[equipped] = magazine_capacity()
 			reload_time = -1.0
+	var low_stance := crouching and not fishing_stance
+	crouch_blend = move_toward(crouch_blend, float(low_stance), delta * 7.0)
 	var speed_limit := RUN_SPEED * clampf(health_percent / 100.0, 0.0, 1.0)
-	run_blend = move_toward(run_blend, float(health_percent >= WALK_HEALTH_THRESHOLD), delta * 8.0)
+	if low_stance:
+		speed_limit *= CROUCH_SPEED_SCALE
+	run_blend = move_toward(run_blend, float(not low_stance and health_percent >= WALK_HEALTH_THRESHOLD), delta * 8.0)
 	if cast_time < 0.0:
-		if not fishing_stance and absf(aim.x - anchor_x) > 14.0:
+		if holstered and not is_zero_approx(movement):
+			facing = signf(movement)
+		elif not holstered and not fishing_stance and absf(aim.x - anchor_x) > 14.0:
 			facing = signf(aim.x - anchor_x)
 		move_speed = clampf(move_toward(move_speed, movement * speed_limit, delta * ACCELERATION), -speed_limit, speed_limit)
 	else:
@@ -266,7 +276,7 @@ func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_R
 		move_speed = 0.0
 	if not is_zero_approx(move_speed):
 		gait_direction = signf(move_speed)
-		var stride_length := lerpf(WALK_STRIDE, RUN_STRIDE, run_blend)
+		var stride_length := lerpf(lerpf(WALK_STRIDE, RUN_STRIDE, run_blend), 34.0, crouch_blend)
 		gait_phase = fposmod(gait_phase + delta * absf(move_speed) / stride_length, 1.0)
 	gait_weight = move_toward(gait_weight, float(not is_zero_approx(move_speed)), delta * 10.0)
 	_pose(delta)
@@ -291,11 +301,13 @@ func _pose(delta: float) -> void:
 	var key := _cast_pose() if cast_time >= 0.0 else rest
 	var travel := gait_direction * facing
 	var lean := lerpf(.035, .14, run_blend) * gait_weight * travel
+	lean += .33 * crouch_blend
 	if cast_time >= 0.0:
 		lean += sin(cast_time / CAST_LENGTH * TAU) * -.09
 	var walk_bob := 3.8 + 1.2 * cos(gait_phase * TAU * 2.0)
 	var run_bob := 2.4 + 2.7 * cos((gait_phase - .08) * TAU * 2.0)
-	var root := Vector2(anchor_x, GROUND - 50 + lerpf(walk_bob, run_bob, run_blend) * gait_weight)
+	var bob := lerpf(walk_bob, run_bob, run_blend) * gait_weight * (1.0 - .61 * crouch_blend)
+	var root := Vector2(anchor_x, GROUND - 50 + bob + 18.0 * crouch_blend)
 	_move_part("hips", root, lean, delta)
 	_move_part("torso", root, lean, delta)
 	_move_part("head", root + _flip(Vector2(-1, -35).rotated(lean)), lean * .4, delta)
@@ -304,6 +316,9 @@ func _pose(delta: float) -> void:
 	_pose_leg("far", fposmod(gait_phase + .5, 1.0), root + _flip(Vector2(-4.0, 0.0)), travel, delta)
 
 	var shoulder := root + _flip(Vector2(-4, -29).rotated(lean))
+	if holstered:
+		_pose_relaxed_arms(shoulder, delta)
+		return
 	var stock := shoulder + _flip(Vector2(-2, 1).rotated(lean))
 	var upper := key.y
 	var fore := upper + key.z
@@ -382,6 +397,26 @@ func _pose(delta: float) -> void:
 	parts.far_hand.z_index = 8 if reload_pose > .3 else (6 if holding_rifle or holding_rod else 1)
 
 
+func _pose_relaxed_arms(shoulder: Vector2, delta: float) -> void:
+	weapon.hide()
+	rod.hide()
+	var swing := sin(gait_phase * TAU) * gait_weight * .42
+	for side in ["far", "near"]:
+		var far: bool = side == "far"
+		var pivot := shoulder + _flip(Vector2(8.0, 1.0)) if far else shoulder
+		var upper := (.1 + crouch_blend * .28) + (-swing if far else swing)
+		var lower := upper - .23
+		var elbow := pivot + _down(ARM, upper)
+		var hand_key := "far_hand" if far else "hand"
+		_move_part(side + "_arm", pivot, upper, delta)
+		_move_part(side + "_forearm", elbow, lower, delta)
+		_move_part(hand_key, elbow + _down(FOREARM, lower), lower, delta)
+		parts[side + "_arm"].show()
+		parts[side + "_forearm"].show()
+		parts[hand_key].show()
+	parts.far_hand.z_index = 1
+
+
 
 func _elbow_angle(reach: Vector2, distance: float) -> float:
 	var offset := acos(clampf((ARM * ARM + distance * distance - FOREARM * FOREARM) / (2.0 * ARM * distance), -1, 1))
@@ -389,8 +424,8 @@ func _elbow_angle(reach: Vector2, distance: float) -> float:
 
 
 func _pose_leg(side: String, phase: float, hip: Vector2, travel: float, delta: float) -> void:
-	var stance := lerpf(.63, .42, run_blend)
-	var stride := lerpf(WALK_STRIDE, RUN_STRIDE, run_blend)
+	var stance := lerpf(lerpf(.63, .42, run_blend), .74, crouch_blend)
+	var stride := lerpf(lerpf(WALK_STRIDE, RUN_STRIDE, run_blend), 34.0, crouch_blend)
 	var half_step := stance * stride * .5
 	var x: float
 	var height := 0.0
@@ -406,7 +441,7 @@ func _pose_leg(side: String, phase: float, hip: Vector2, travel: float, delta: f
 		var recovery := pow(swing, lerpf(1.0, .72, run_blend))
 		x = lerpf(-half_step, half_step, smoothstep(0.0, 1.0, swing))
 		x -= (1.0 - stance) * stride * swing * (1.0 - swing) * (1.0 - 2.0 * swing)
-		height = lerpf(7.5, 19.0, run_blend) * sin(PI * recovery)
+		height = lerpf(lerpf(7.5, 19.0, run_blend), 4.0, crouch_blend) * sin(PI * recovery)
 		roll = lerpf(lerpf(.38, .72, run_blend), -.24, smoothstep(.12, .85, swing))
 	roll *= travel * gait_weight
 	var pivot := Vector2(BOOT_TOE if roll > 0.0 else BOOT_HEEL, BOOT_SOLE)
@@ -692,6 +727,8 @@ func reset_pose() -> void:
 	rest_elapsed = -1.0
 	cast_time = -1.0
 	fishing_stance = false
+	crouching = false
+	crouch_blend = 0.0
 	rod_lift = 0.0
 	rod_load = 0.0
 	reel_turn = 0.0

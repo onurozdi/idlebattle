@@ -7,7 +7,9 @@ const SNAKE := preload("res://snake.gd")
 const BOAR := preload("res://boar.gd")
 const SHOT_RANGE := preload("res://shot_range.gd")
 const LAKE_FISHING := preload("res://lake_fishing.gd")
+const DROPPED_ITEMS := preload("res://dropped_items.gd")
 const LAKE := preload("res://assets/lake.webp")
+const TOWN := preload("res://assets/harbor-town.webp")
 const DECK_Y := 378.0
 const HITS_PER_LEVEL := 4
 const STAGE_WIDTH := CHARACTER.STAGE_WIDTH
@@ -17,16 +19,34 @@ const PISTOL_INTERVAL := .24
 const RIFLE_INTERVAL := .20
 const RIFLE_SPREAD_PER_SHOT := .65
 const RIFLE_MAX_EXTRA_SPREAD := 7.0
+const EXIT_RANGE := 34.0
+const MARKET_X := 735.0
 enum Target { DEER, BEAR, SNAKE, BOAR }
+enum WorldAction { NONE, TOWN, WOODS, TAKE, SELL }
 const ANIMALS := [DEER, BEAR, SNAKE, BOAR]
 const ANIMAL_NAMES := ["Deer", "Bear", "Snake", "Boar"]
+const PAD_ACTIONS := {JOY_BUTTON_X: "cast", JOY_BUTTON_B: "fall", JOY_BUTTON_Y: "reset",
+	JOY_BUTTON_LEFT_SHOULDER: "reload", JOY_BUTTON_RIGHT_SHOULDER: "switch_weapon",
+	JOY_BUTTON_BACK: "backpack", JOY_BUTTON_LEFT_STICK: "crouch"}
+const BAG_DIRECTIONS := {JOY_BUTTON_DPAD_LEFT: Vector2i.LEFT, JOY_BUTTON_DPAD_RIGHT: Vector2i.RIGHT,
+	JOY_BUTTON_DPAD_UP: Vector2i.UP, JOY_BUTTON_DPAD_DOWN: Vector2i.DOWN}
 
 var actor: Node2D
 var animal: Node2D
 var shot_range: Node2D
 var camera: Camera2D
 var fishing: Node2D
+var woods_drops: Node2D
+var town_drops: Node2D
+var pickup: DROPPED_ITEMS.Drop
+var in_town := false
+var cash := 0
 var fishing_button: Button
+var context_button: Button
+var backpack_button: Button
+var crouch_button: Button
+var title_label: Label
+var money_label: Label
 var combat_buttons: Array[Button] = []
 var target_picker: OptionButton
 var player_health_label: Label
@@ -75,6 +95,19 @@ func _ready() -> void:
 	fishing = LAKE_FISHING.new()
 	add_child(fishing)
 	fishing.leave_requested.connect(_leave_fishing)
+	var inventory_layer := CanvasLayer.new()
+	inventory_layer.layer = 4
+	add_child(inventory_layer)
+	fishing.backpack.reparent(inventory_layer)
+	fishing.backpack.item_dropped.connect(_drop_item)
+	fishing.backpack.ground_placed.connect(_finish_pickup)
+	woods_drops = DROPPED_ITEMS.new()
+	town_drops = DROPPED_ITEMS.new()
+	for drops in [woods_drops, town_drops]:
+		drops.z_index = 6
+		drops.horizontal_limits = Vector2(CHARACTER.STAGE_LEFT, CHARACTER.STAGE_RIGHT)
+		add_child(drops)
+	town_drops.hide()
 	_make_controls()
 	Input.joy_connection_changed.connect(_on_joy_connection_changed)
 	_select_target(0)
@@ -83,6 +116,12 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	woods_drops.advance(delta)
+	town_drops.advance(delta)
+	if pickup != null and (not fishing.backpack.pending_ground or not _room_drops().is_available(pickup)):
+		if fishing.backpack.pending_ground:
+			fishing.backpack.close()
+		pickup = null
 	if fishing.active:
 		_advance_fishing(delta)
 		return
@@ -98,17 +137,24 @@ func _physics_process(delta: float) -> void:
 		if look.length() > .26:
 			mouse_aim = false
 			aim_point = actor.parts.torso.position + look.normalized() * 340
-		for control in [JOY_BUTTON_X, JOY_BUTTON_B, JOY_BUTTON_Y, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER]:
+		for control in PAD_ACTIONS.keys() + BAG_DIRECTIONS.keys():
 			var key := Vector2i(pad, control)
 			var down := Input.is_joy_button_pressed(pad, control)
 			if down and not pad_buttons.get(key, false):
-				_command({JOY_BUTTON_X: "cast", JOY_BUTTON_B: "fall", JOY_BUTTON_Y: "reset",
-					JOY_BUTTON_LEFT_SHOULDER: "reload", JOY_BUTTON_RIGHT_SHOULDER: "switch_weapon"}[control])
+				if fishing.backpack.visible:
+					_bag_pad_action(control)
+				elif PAD_ACTIONS.has(control):
+					_command(PAD_ACTIONS[control])
 			pad_buttons[key] = down
 		_set_fire_input(pad, Input.get_joy_axis(pad, JOY_AXIS_TRIGGER_RIGHT) > .45)
-	var wants_fire: bool = fire_pending or (actor.equipped == CHARACTER.Weapon.RIFLE and not held_fire.is_empty())
+	var bag_open: bool = fishing.backpack.visible
+	var wants_fire: bool = not in_town and not bag_open and (fire_pending or (actor.equipped == CHARACTER.Weapon.RIFLE and not held_fire.is_empty()))
 	actor.aim = aim_point
-	_advance_combatants(delta, movement)
+	if in_town:
+		actor.advance(delta, 0.0 if bag_open else movement, CHARACTER.STAGE_LEFT, CHARACTER.STAGE_RIGHT, player_health)
+		animal.return_home(delta)
+	else:
+		_advance_combatants(delta, 0.0 if bag_open else movement)
 	_follow_camera(delta)
 	shot_cooldown = maxf(0.0, shot_cooldown - delta)
 	fire_pending = false
@@ -118,9 +164,11 @@ func _physics_process(delta: float) -> void:
 		_fire()
 	shot_range.advance(delta)
 	_update_ammo()
-	fishing_button.disabled = actor.fallen or actor.reload_time >= 0.0
+	_update_world_action()
 	if actor.fallen:
 		status.text = "Player down" if player_health == 0 else "Ragdoll"
+	elif in_town:
+		status.text = "Crouching" if actor.crouching else "Town"
 	elif animal.fallen:
 		status.text = "%s down" % ANIMAL_NAMES[target]
 	elif target == Target.BEAR and animal.aggro:
@@ -130,7 +178,7 @@ func _physics_process(delta: float) -> void:
 	elif target == Target.BOAR and animal.aggro:
 		status.text = "Ram" if animal.attack_time >= 0.0 else "Charging"
 	else:
-		status.text = "Casting" if actor.cast_time >= 0.0 else "Aim"
+		status.text = "Crouching" if actor.crouching else ("Casting" if actor.cast_time >= 0.0 else "Aim")
 	queue_redraw()
 
 
@@ -140,12 +188,16 @@ func _follow_camera(delta: float) -> void:
 
 
 func _enter_fishing() -> void:
-	if fishing.active or actor.fallen or actor.reload_time >= 0.0:
+	if fishing.active or in_town or actor.fallen or actor.reload_time >= 0.0:
 		return
 	fire_pending = false
 	held_fire.clear()
 	rifle_burst_shots = 0
+	actor.crouching = false
 	fishing.enter(actor)
+	context_button.hide()
+	backpack_button.hide()
+	crouch_button.hide()
 	for button in combat_buttons:
 		button.disabled = true
 	actor.advance(1.0 / Engine.physics_ticks_per_second, 0.0)
@@ -159,12 +211,15 @@ func _leave_fishing() -> void:
 	held_fire.clear()
 	for button in combat_buttons:
 		button.disabled = false
+	backpack_button.show()
+	crouch_button.show()
+	_update_world_action()
 	queue_redraw()
 
 
 func _advance_fishing(delta: float) -> void:
 	for pad: int in Input.get_connected_joypads():
-		for control in [JOY_BUTTON_X, JOY_BUTTON_B, JOY_BUTTON_Y, JOY_BUTTON_RIGHT_SHOULDER,
+		for control in [JOY_BUTTON_X, JOY_BUTTON_B, JOY_BUTTON_Y, JOY_BUTTON_BACK, JOY_BUTTON_RIGHT_SHOULDER,
 				JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_DPAD_UP, JOY_BUTTON_DPAD_DOWN]:
 			var key := Vector2i(pad, control)
 			var down := Input.is_joy_button_pressed(pad, control)
@@ -174,24 +229,16 @@ func _advance_fishing(delta: float) -> void:
 				fishing.set_action_input(pad, false)
 			if not down or was_down:
 				continue
+			if fishing.backpack.visible:
+				_bag_pad_action(control)
+				continue
 			match control:
 				JOY_BUTTON_Y:
 					fishing.leave()
 					return
 				JOY_BUTTON_B: fishing.secondary_action()
-				JOY_BUTTON_X:
-					if fishing.backpack.visible:
-						fishing.backpack.confirm()
-					else:
-						fishing.set_action_input(pad, true)
-				_:
-					if fishing.backpack.visible:
-						match control:
-							JOY_BUTTON_RIGHT_SHOULDER: fishing.backpack.rotate()
-							JOY_BUTTON_DPAD_LEFT: fishing.backpack.move_cursor(Vector2i.LEFT)
-							JOY_BUTTON_DPAD_RIGHT: fishing.backpack.move_cursor(Vector2i.RIGHT)
-							JOY_BUTTON_DPAD_UP: fishing.backpack.move_cursor(Vector2i.UP)
-							JOY_BUTTON_DPAD_DOWN: fishing.backpack.move_cursor(Vector2i.DOWN)
+				JOY_BUTTON_X: fishing.set_action_input(pad, true)
+				JOY_BUTTON_BACK: fishing.toggle_bag()
 	fishing.advance(delta)
 	_advance_combatants(delta, 0.0)
 	_follow_camera(delta)
@@ -206,6 +253,7 @@ func _advance_combatants(delta: float, movement: float) -> void:
 	var left := CHARACTER.STAGE_LEFT
 	var right := CHARACTER.STAGE_RIGHT
 	var blocks_player := target == Target.BEAR or target == Target.BOAR
+	animal.detection_scale = .5 if actor.crouching else 1.0
 	if target != Target.DEER:
 		animal.hunter_active = not actor.fallen
 	if blocks_player:
@@ -262,19 +310,32 @@ func _input(event: InputEvent) -> void:
 		fishing.set_action_input("key", false)
 
 
+func _bag_pad_action(control: int) -> void:
+	match control:
+		JOY_BUTTON_X: fishing.backpack.confirm()
+		JOY_BUTTON_B: fishing.backpack.drop_selection()
+		JOY_BUTTON_Y, JOY_BUTTON_BACK: fishing.backpack.close()
+		JOY_BUTTON_RIGHT_SHOULDER: fishing.backpack.rotate()
+		_:
+			if BAG_DIRECTIONS.has(control):
+				fishing.backpack.move_cursor(BAG_DIRECTIONS[control])
+
+
 func _unhandled_input(event: InputEvent) -> void:
+	if fishing.backpack.visible:
+		if event is InputEventKey and event.pressed and not event.echo:
+			match event.physical_keycode:
+				KEY_E: fishing.backpack.confirm()
+				KEY_R: fishing.backpack.rotate()
+				KEY_LEFT, KEY_A: fishing.backpack.move_cursor(Vector2i.LEFT)
+				KEY_RIGHT, KEY_D: fishing.backpack.move_cursor(Vector2i.RIGHT)
+				KEY_UP, KEY_W: fishing.backpack.move_cursor(Vector2i.UP)
+				KEY_DOWN, KEY_S: fishing.backpack.move_cursor(Vector2i.DOWN)
+				KEY_F: fishing.backpack.drop_selection()
+				KEY_I, KEY_ESCAPE, KEY_BACKSPACE: fishing.backpack.close()
+		return
 	if fishing.active:
 		if event is InputEventKey and event.pressed and not event.echo:
-			if fishing.backpack.visible:
-				match event.physical_keycode:
-					KEY_E: fishing.backpack.confirm()
-					KEY_R: fishing.backpack.rotate()
-					KEY_LEFT, KEY_A: fishing.backpack.move_cursor(Vector2i.LEFT)
-					KEY_RIGHT, KEY_D: fishing.backpack.move_cursor(Vector2i.RIGHT)
-					KEY_UP, KEY_W: fishing.backpack.move_cursor(Vector2i.UP)
-					KEY_DOWN, KEY_S: fishing.backpack.move_cursor(Vector2i.DOWN)
-					KEY_F, KEY_I, KEY_ESCAPE, KEY_BACKSPACE: fishing.backpack.close()
-				return
 			match event.physical_keycode:
 				KEY_E: fishing.set_action_input("key", true)
 				KEY_F: fishing.secondary_action()
@@ -295,6 +356,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_R: _command("reload")
 			KEY_Q: _command("switch_weapon")
 			KEY_BACKSPACE: _command("reset")
+			KEY_I: _command("backpack")
+			KEY_C: _command("crouch")
 			KEY_SPACE: _set_fire_input("key", true)
 			KEY_1: _select_target(0)
 			KEY_2: _select_target(1)
@@ -303,12 +366,26 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _command(command: String) -> void:
+	if command == "backpack":
+		if fishing.active:
+			fishing.toggle_bag()
+		else:
+			fishing.backpack.toggle()
+			_update_world_action()
+		return
+	if fishing.backpack.visible:
+		return
 	if fishing.active:
 		if command == "cast":
 			fishing.interact()
 		return
+	if in_town and command in ["fall", "reload", "switch_weapon", "fire"]:
+		return
 	match command:
-		"cast": _enter_fishing()
+		"cast": _use_world_action()
+		"crouch":
+			if not actor.fallen:
+				actor.crouching = not actor.crouching
 		"fall": actor.fall()
 		"reload": actor.reload()
 		"switch_weapon":
@@ -319,7 +396,10 @@ func _command(command: String) -> void:
 		"reset":
 			actor.reset_pose()
 			animal.reset_pose()
-			camera.position.x = HALF_VIEW
+			actor.holstered = in_town
+			if in_town:
+				actor.anchor_x = CHARACTER.STAGE_RIGHT - 22.0
+			camera.position.x = STAGE_WIDTH - HALF_VIEW if in_town else HALF_VIEW
 			player_health = 100
 			_update_player_health()
 			_update_ammo()
@@ -332,7 +412,119 @@ func _command(command: String) -> void:
 			shot_cooldown = 0.0
 
 
+func _room_drops() -> Node2D:
+	return town_drops if in_town else woods_drops
+
+
+func _drop_item(item: Dictionary, from_catch: bool) -> void:
+	if from_catch:
+		fishing.secondary_action()
+		return
+	var over_water: bool = not in_town and (fishing.active or actor.anchor_x >= LAKE_FISHING.OPEN_WATER_LEFT)
+	var at: Vector2 = actor.parts.hand.global_position
+	_room_drops().throw_item(item, at, actor.facing, LAKE_FISHING.LAND_SURFACE_Y if over_water else DECK_Y, over_water)
+
+
+func _finish_pickup() -> void:
+	_room_drops().take(pickup)
+	pickup = null
+	fishing.backpack.close()
+
+
+func _world_action() -> WorldAction:
+	if actor.fallen or fishing.active or fishing.backpack.visible:
+		return WorldAction.NONE
+	if not in_town and actor.anchor_x <= CHARACTER.STAGE_LEFT + EXIT_RANGE:
+		return WorldAction.TOWN
+	if in_town and actor.anchor_x >= CHARACTER.STAGE_RIGHT - EXIT_RANGE:
+		return WorldAction.WOODS
+	if _room_drops().nearest(actor.anchor_x) != null:
+		return WorldAction.TAKE
+	if in_town and absf(actor.anchor_x - MARKET_X) <= 70.0:
+		return WorldAction.SELL
+	return WorldAction.NONE
+
+
+func _use_world_action() -> void:
+	match _world_action():
+		WorldAction.TOWN: _switch_room(true)
+		WorldAction.WOODS: _switch_room(false)
+		WorldAction.TAKE:
+			pickup = _room_drops().nearest(actor.anchor_x)
+			fishing.backpack.open_catch(pickup.item, true)
+			context_button.hide()
+		WorldAction.SELL:
+			cash += fishing.backpack.sell_fish()
+			_update_world_action()
+		WorldAction.NONE: _enter_fishing()
+
+
+func _switch_room(to_town: bool) -> void:
+	in_town = to_town
+	actor.holstered = to_town
+	actor.move_speed = 0.0
+	actor.anchor_x = CHARACTER.STAGE_RIGHT - 22.0 if to_town else CHARACTER.STAGE_LEFT + 22.0
+	actor.facing = -1.0 if to_town else 1.0
+	aim_point = Vector2(STAGE_WIDTH - 150.0 if to_town else 410.0, 315.0)
+	actor.aim = aim_point
+	actor.last_pose.clear()
+	actor.advance(1.0 / Engine.physics_ticks_per_second, 0.0, CHARACTER.STAGE_LEFT, CHARACTER.STAGE_RIGHT, player_health)
+	camera.position.x = STAGE_WIDTH - HALF_VIEW if to_town else HALF_VIEW
+	woods_drops.visible = not to_town
+	town_drops.visible = to_town
+	animal.visible = not to_town
+	if target != Target.DEER:
+		animal.hunter_active = not to_town
+	if to_town:
+		animal.begin_return_home()
+	shot_range.clear()
+	held_fire.clear()
+	fire_pending = false
+	rifle_burst_shots = 0
+	title_label.text = "Harbor Town" if to_town else "Soundings"
+	target_picker.visible = not to_town
+	money_label.visible = to_town
+	_update_player_health()
+	for button in combat_buttons:
+		button.disabled = to_town
+	_update_world_action()
+	queue_redraw()
+
+
+func _update_world_action() -> void:
+	var action := _world_action()
+	context_button.visible = action != WorldAction.NONE
+	context_button.disabled = false
+	backpack_button.disabled = actor.fallen
+	crouch_button.disabled = actor.fallen or fishing.backpack.visible
+	crouch_button.button_pressed = actor.crouching
+	fishing_button.text = "Fish  E / X" if action == WorldAction.NONE and not in_town else "Use  E / X"
+	fishing_button.disabled = actor.fallen or fishing.backpack.visible or (action == WorldAction.NONE and (in_town or actor.reload_time >= 0.0))
+	money_label.text = "$%d" % cash
+	if action == WorldAction.NONE:
+		return
+	var anchor := Vector2(actor.anchor_x, DECK_Y - 118.0)
+	match action:
+		WorldAction.TOWN: context_button.text = "To the town  E / X"
+		WorldAction.WOODS: context_button.text = "To the woods  E / X"
+		WorldAction.TAKE:
+			var drop: DROPPED_ITEMS.Drop = _room_drops().nearest(actor.anchor_x)
+			context_button.text = "Take %s  E / X" % drop.item.label
+			anchor = drop.at - Vector2(0.0, 80.0)
+		WorldAction.SELL:
+			var value: int = fishing.backpack.fish_sale_value()
+			context_button.text = "Sell fish · $%d  E / X" % value if value > 0 else "Fish Market"
+			context_button.disabled = value == 0
+			anchor.x = MARKET_X
+	context_button.reset_size()
+	var screen := get_viewport().get_canvas_transform() * anchor
+	var max_x := get_viewport_rect().size.x - context_button.size.x - 12.0
+	context_button.position = Vector2(clampf(screen.x - context_button.size.x * .5, 12.0, max_x), screen.y - context_button.size.y)
+
+
 func _select_target(index: int) -> void:
+	if in_town:
+		return
 	if fishing.active:
 		fishing.leave()
 	if is_instance_valid(animal):
@@ -362,7 +554,7 @@ func _take_animal_damage(damage: int) -> void:
 
 func _update_player_health() -> void:
 	player_health_label.text = "Health %d%%" % player_health
-	player_health_label.visible = target != Target.DEER
+	player_health_label.visible = not in_town and target != Target.DEER
 
 
 func _update_ammo() -> void:
@@ -429,11 +621,11 @@ func _make_controls() -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	bar.add_child(row)
-	var title := Label.new()
-	title.text = "Soundings"
-	title.add_theme_color_override("font_color", Color("#ffd698"))
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(title)
+	title_label = Label.new()
+	title_label.text = "Soundings"
+	title_label.add_theme_color_override("font_color", Color("#ffd698"))
+	title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(title_label)
 	target_picker = OptionButton.new()
 	for i in ANIMAL_NAMES.size():
 		target_picker.add_item("%s · %d" % [ANIMAL_NAMES[i], i + 1], i)
@@ -482,9 +674,50 @@ func _make_controls() -> void:
 	ammo_button.pressed.connect(_command.bind("reload"))
 	layer.add_child(ammo_button)
 	combat_buttons.append(ammo_button)
+	money_label = Label.new()
+	money_label.position = Vector2(35, 74)
+	money_label.add_theme_color_override("font_color", Color("#ffda88"))
+	money_label.add_theme_color_override("font_shadow_color", Color("#10141b"))
+	money_label.add_theme_constant_override("shadow_offset_y", 2)
+	money_label.hide()
+	layer.add_child(money_label)
+	backpack_button = Button.new()
+	backpack_button.text = "Backpack  I"
+	backpack_button.position = Vector2(22, 475)
+	backpack_button.focus_mode = Control.FOCUS_NONE
+	backpack_button.pressed.connect(_command.bind("backpack"))
+	layer.add_child(backpack_button)
+	crouch_button = Button.new()
+	crouch_button.text = "Crouch  C / L3"
+	crouch_button.position = Vector2(132, 475)
+	crouch_button.focus_mode = Control.FOCUS_NONE
+	crouch_button.toggle_mode = true
+	crouch_button.pressed.connect(_command.bind("crouch"))
+	layer.add_child(crouch_button)
+	context_button = Button.new()
+	context_button.focus_mode = Control.FOCUS_NONE
+	context_button.pressed.connect(_command.bind("cast"))
+	var action_style := panel.duplicate() as StyleBoxFlat
+	action_style.content_margin_top = 5.0
+	action_style.content_margin_bottom = 5.0
+	context_button.add_theme_stylebox_override("normal", action_style)
+	var action_hover := action_style.duplicate() as StyleBoxFlat
+	action_hover.bg_color = Color("#20465c")
+	context_button.add_theme_stylebox_override("hover", action_hover)
+	for button in [backpack_button, crouch_button]:
+		button.add_theme_stylebox_override("normal", action_style)
+		button.add_theme_stylebox_override("hover", action_hover)
+	context_button.hide()
+	layer.add_child(context_button)
 
 
 func _draw() -> void:
+	if in_town:
+		var image_size := TOWN.get_size()
+		var street_y := 605.0
+		draw_texture_rect_region(TOWN, Rect2(0.0, -51.0, STAGE_WIDTH, DECK_Y + 51.0), Rect2(0.0, 0.0, image_size.x, street_y))
+		draw_texture_rect_region(TOWN, Rect2(0.0, DECK_Y, STAGE_WIDTH, 213.0), Rect2(0.0, street_y, image_size.x, image_size.y - street_y))
+		return
 	draw_texture_rect(LAKE, Rect2(0, -51, STAGE_WIDTH, 642), false)
 	var deck: Rect2 = deck_blocks[0]
 	for x in range(18, int(STAGE_WIDTH), 92):
@@ -724,8 +957,120 @@ func _self_test() -> void:
 		push_error(fishing_error)
 		get_tree().quit(1)
 		return
-	print("Character test passed: lake fishing, weapons, projectile flight, animal combat and player gaits.")
+	var world_error := _check_town_wildlife()
+	if world_error.is_empty():
+		world_error = _check_inventory_drops()
+	if not world_error.is_empty():
+		push_error(world_error)
+		get_tree().quit(1)
+		return
+	print("Character test passed: lake fishing, item drops, town, wildlife, weapons and player gaits.")
 	get_tree().quit()
+
+
+func _check_town_wildlife() -> String:
+	var dt := 1.0 / Engine.physics_ticks_per_second
+	var sight_ranges := [DEER.ALERT_DISTANCE, BEAR.SIGHT_RANGE, SNAKE.ALERT_RANGE, BOAR.SIGHT_RANGE]
+	for index in ANIMALS.size():
+		_select_target(index)
+		if index != Target.DEER:
+			actor.anchor_x = animal.lane - sight_ranges[index] * .70
+			_command("crouch")
+			_advance_combatants(dt, 0.0)
+			if animal.aggro:
+				return "Crouching failed to halve the charge detection range for %s." % ANIMAL_NAMES[index]
+			_command("crouch")
+			_advance_combatants(dt, 0.0)
+			if not animal.aggro:
+				return "Standing must restore the normal charge detection range."
+		animal.lane = 640.0
+		animal.health = 40.0
+		actor.anchor_x = CHARACTER.STAGE_LEFT
+		_command("cast")
+		if not in_town or animal.visible or animal.lane != 640.0 or animal.health != 40.0:
+			return "Entering town must keep the animal in the woods at its current position and health."
+		_command("cast")
+		if in_town or not animal.visible or animal.lane != 640.0:
+			return "Returning immediately must leave the animal in the same place."
+		_command("cast")
+		animal.return_home(animal.homecoming.duration * .5)
+		if not is_equal_approx(animal.lane, 790.0) or not is_equal_approx(animal.health, 70.0):
+			return "Health and homeward distance must recover at the same relative rate."
+		animal.return_home(animal.homecoming.duration)
+		if not is_equal_approx(animal.lane, 940.0) or not is_equal_approx(animal.health, 100.0):
+			return "The animal must reach its original position at full health."
+		_command("cast")
+	actor.reset_pose()
+	actor.crouching = true
+	for tick in 50:
+		actor.advance(dt, 1.0)
+	if actor.crouch_blend != 1.0 or absf(actor.move_speed) > CHARACTER.RUN_SPEED * CHARACTER.CROUCH_SPEED_SCALE + .01 \
+			or actor.parts.hips.position.y < DECK_Y - 32.0:
+		return "Crouch walking must lower the body and cap movement speed."
+	actor.reset_pose()
+	return ""
+
+
+func _check_inventory_drops() -> String:
+	var dt := 1.0 / Engine.physics_ticks_per_second
+	var backpack: Panel = fishing.backpack
+	backpack.close()
+	backpack.items.clear()
+	var item := LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .2)
+	backpack.items.append({"fish": item, "cell": Vector2i.ZERO, "vertical": false})
+	actor.anchor_x = CHARACTER.STAGE_LEFT
+	_command("cast")
+	actor.anchor_x = MARKET_X
+	actor.advance(dt, 0.0)
+	_command("backpack")
+	backpack.cursor = Vector2i.ZERO
+	backpack.confirm()
+	if backpack.drop_button.disabled:
+		return "A stored item must enable Drop when selected."
+	backpack.drop_selection()
+	for tick in 120:
+		town_drops.advance(dt)
+	var drop: DROPPED_ITEMS.Drop = town_drops.nearest(actor.anchor_x)
+	if not backpack.items.is_empty() or drop == null or not drop.settled or drop.water:
+		return "Dropping a stored item on land must remove it from the bag and leave a pickup."
+	actor.anchor_x = drop.at.x
+	_command("cast")
+	if not backpack.pending_ground or not town_drops.is_available(drop):
+		return "Take must open placement while the dropped item remains on land."
+	backpack.confirm()
+	if backpack.items.size() != 1 or not town_drops.drops.is_empty():
+		return "Placing the grounded item must take it exactly once."
+	var expired: DROPPED_ITEMS.Drop = town_drops.throw_item(item, Vector2(MARKET_X, DECK_Y - 24), 1.0, DECK_Y, false)
+	for tick in 120:
+		town_drops.advance(dt)
+	town_drops.advance(DROPPED_ITEMS.PICKUP_TIME)
+	if town_drops.is_available(expired) or not town_drops.drops.has(expired):
+		return "An expired pickup must become unavailable before its fade finishes."
+	town_drops.advance(DROPPED_ITEMS.FADE_TIME)
+	if town_drops.drops.has(expired):
+		return "An expired pickup must be removed after fading."
+	actor.anchor_x = MARKET_X
+	_command("cast")
+	if cash != item.price or not backpack.items.is_empty():
+		return "Selling from the fish market must grant the listed value and consume the catch."
+	actor.anchor_x = CHARACTER.STAGE_RIGHT
+	_command("cast")
+	actor.anchor_x = LAKE_FISHING.OPEN_WATER_LEFT + 120.0
+	actor.advance(dt, 0.0)
+	backpack.items.append({"fish": item, "cell": Vector2i.ZERO, "vertical": false})
+	_command("backpack")
+	backpack.cursor = Vector2i.ZERO
+	backpack.confirm()
+	backpack.drop_selection()
+	var wet_drop: DROPPED_ITEMS.Drop = woods_drops.drops.back()
+	for tick in 120:
+		woods_drops.advance(dt)
+		if wet_drop.settled:
+			break
+	if not wet_drop.water or not wet_drop.settled or woods_drops.is_available(wet_drop) \
+			or wet_drop.at.y != LAKE_FISHING.LAND_SURFACE_Y or not backpack.items.is_empty():
+		return "Dropping at the lake must splash at the surface and sink without a pickup."
+	return ""
 
 
 func _check_pistol_reload() -> String:

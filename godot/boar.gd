@@ -102,6 +102,13 @@ func advance(delta: float, hunter_x: float) -> void:
 		ram_to = parts.head.to_global(_flip(NOSE))
 
 
+func begin_return_home() -> void:
+	aggro = false
+	attack_time = -1.0
+	connected = false
+	super.begin_return_home()
+
+
 func player_stop_x(side: float) -> float:
 	var clearance := FRONT_CLEARANCE if side == facing else REAR_CLEARANCE
 	return lane + side * clearance
@@ -118,7 +125,7 @@ func resolve_ram(hunter: Node2D) -> void:
 func _move(delta: float, hunter_x: float) -> void:
 	var separation := hunter_x - lane
 	var distance := absf(separation)
-	if hunter_active and distance <= SIGHT_RANGE:
+	if hunter_active and distance <= SIGHT_RANGE * detection_scale:
 		aggro = true
 	if attack_time >= 0.0:
 		attack_time += delta

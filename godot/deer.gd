@@ -16,6 +16,7 @@ const LEG_SKIN := preload("res://deer_leg_skin.gd")
 const HINGE := preload("res://ragdoll_hinge.gd")
 const HIT_MARK := preload("res://hit_mark.gd")
 const TARGET_HEALTH := preload("res://target_health.gd")
+const WILDLIFE_RETURN := preload("res://wildlife_return.gd")
 const FEET_Y := 378.0
 const UPPER_LENGTH := 24.0
 const HOOF_SOCKET := Vector2(2.0, 24.0)
@@ -56,6 +57,8 @@ var alarm := 0.0
 var patrol_direction := 1.0
 var facing := 1.0
 var lane := SPAWN_X
+var detection_scale := 1.0
+var homecoming := WILDLIFE_RETURN.new()
 
 
 func _ready() -> void:
@@ -159,6 +162,32 @@ func _move(delta: float, hunter_x: float) -> void:
 
 func _gallop() -> float:
 	return smoothstep(WALK_SPEED + 12.0, RUN_SPEED - 16.0, speed)
+
+
+func begin_return_home() -> void:
+	if fallen:
+		return
+	flinch = 0.0
+	alarm = 0.0
+	speed = 0.0
+	homecoming.begin(lane, SPAWN_X, health, WALK_SPEED)
+
+
+func return_home(delta: float) -> void:
+	if fallen or homecoming.progress >= 1.0:
+		return
+	var next := homecoming.advance(delta)
+	var travel := next - lane
+	if not is_zero_approx(travel):
+		facing = signf(travel)
+		step = fposmod(step + absf(travel) / 35.0, 1.0)
+	lane = next
+	speed = absf(travel) / delta if homecoming.progress < 1.0 else 0.0
+	health = lerpf(homecoming.start_health, MAX_HEALTH, homecoming.progress)
+	health_meter.value = health
+	health_meter.visible = health < MAX_HEALTH
+	_pose()
+	_update_skin()
 
 
 func _process(_delta: float) -> void:
@@ -338,5 +367,7 @@ func reset_pose() -> void:
 	step = 0.0
 	speed = 0.0
 	alarm = 0.0
+	detection_scale = 1.0
+	homecoming.progress = 1.0
 	_pose()
 	_update_skin()

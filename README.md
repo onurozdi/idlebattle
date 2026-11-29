@@ -12,6 +12,10 @@ Use E/X anywhere on the lake deck to cast in the main scene, set the hook on a b
 
 At full tension the line gives a 1.5-second warning before it snaps. When tension stays at zero for one second, the empty bar gives a 1.5-second warning before the fish escapes. Small, medium, and trophy fish take one, two, and three backpack cells respectively. Use comparable base value per cell for fish with similar catch odds. Rarer sizes get a modest premium per cell, currently 10% for medium fish and 20% for trophies of the same species.
 
+Walk to the left edge of the woods and use E/X to enter Harbor Town. The right edge of town leads back to the woods. The fish market buys fish stored in the backpack. Living wildlife returns to its starting position and heals over the same travel time while you are in town. Toggle crouch with C/L3 to walk slowly and halve the distance at which bears, boars, and snakes notice you. Shots still provoke them.
+
+Open the backpack with I or the controller's Back button. Select a stored item and use Drop or F/B. It splashes and sinks in the water. On dry ground it can be picked up with the Take action for 30 seconds before it fades. Choose a cell and confirm placement to put the item back in the backpack.
+
 The source project is in `godot/` and uses Godot 4.7, GDScript, and the Compatibility renderer with no add-ons. Shots can deviate to either side of the aim. Every four hits on a live target raises Shooting by one level, up to Lv. 5, and narrows the spread. Scene reset keeps the current skill for that session.
 
 Weapon damage values are defined at full strength within two metres. Damage then falls linearly by one fifteenth of its base value per additional metre, reaching one third at twelve metres and zero at seventeen metres.

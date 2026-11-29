@@ -93,6 +93,13 @@ func receive_shot(body: RigidBody2D, world_point: Vector2, direction: Vector2, d
 	return hit
 
 
+func begin_return_home() -> void:
+	aggro = false
+	attack_time = -1.0
+	connected = false
+	super.begin_return_home()
+
+
 func _foot_socket() -> Vector2:
 	return PAW_SOCKET
 
@@ -137,7 +144,7 @@ func resolve_claw_hit(hunter: Node2D) -> void:
 func _hunt(delta: float, hunter_x: float) -> void:
 	var separation := hunter_x - lane
 	var distance := absf(separation)
-	if hunter_active and distance <= SIGHT_RANGE and separation * facing >= 0.0:
+	if hunter_active and distance <= SIGHT_RANGE * detection_scale and separation * facing >= 0.0:
 		aggro = true
 	if attack_time >= 0.0:
 		attack_time += delta
