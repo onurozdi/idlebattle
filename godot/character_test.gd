@@ -895,6 +895,15 @@ func _check_lake_fishing() -> String:
 				or not (small.kg < medium.kg and medium.kg < trophy.kg) \
 				or not (small.price < medium.price and medium.price < trophy.price):
 			return "Every species needs three distinct sizes, weights and prices."
+		if small.cells != 1 or medium.cells != 2 or trophy.cells != 3 \
+				or not (medium.price > small.price * 2.0 and medium.price < small.price * 2.3) \
+				or not (trophy.price > medium.price * 1.5 and trophy.price < small.price * 3.7):
+			return "Fish size must set capacity with a modest rarity premium per cell."
+		fishing.backpack.open_catch(small)
+		fishing.backpack.rotate()
+		if fishing.backpack.footprint() != Vector2i.ONE or not fishing.backpack.can_place():
+			return "Small fish must fit in one cell in either orientation."
+		fishing.backpack.close()
 		fishing._set_rod(level - 1)
 		if actor.rod.to_local(actor.rod.reel_grip(0.0)).y <= 0.0:
 			return "A casting rod must keep its reel under the grip."
@@ -909,12 +918,14 @@ func _check_lake_fishing() -> String:
 	if counts.Small != 58 or counts.Medium != 34 or counts.Trophy != 8:
 		return "Trophy fish must have the rarest size roll."
 	fishing.rng.seed = 423
-	for outcome in ["miss", "snap", "keep", "release", "drop"]:
+	for outcome in ["miss", "snap", "slack", "keep", "release", "drop"]:
+		var medium_catch: bool = outcome in ["keep", "drop"]
+		fishing._set_rod(int(medium_catch))
 		fishing.set_action_input("test", true)
 		fishing.set_action_input("test", false)
 		if actor.cast_time < 0.0 or fishing.phase != LAKE_FISHING.Phase.CASTING:
 			return "The lake action did not start the casting animation."
-		fishing.fish = LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .2)
+		fishing.fish = LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .7 if medium_catch else .2)
 		for tick in 6 * ticks:
 			_advance_fishing(dt)
 			if fishing.phase == LAKE_FISHING.Phase.BITE:
@@ -936,6 +947,21 @@ func _check_lake_fishing() -> String:
 			return "The fish appeared while still being reeled underwater."
 		if fishing.wake_ripples.is_empty():
 			return "Reeling did not produce ripples on the surface."
+		if fishing.line_end != fishing.cast_point.lerp(fishing.landing_point, fishing.progress):
+			return "The reeled line must end at the surface contact."
+		if outcome == "slack":
+			var previous_ripple: Vector2 = fishing.last_ripple
+			for tick in ticks / 2:
+				_advance_fishing(dt)
+				if previous_ripple != fishing.last_ripple:
+					break
+			if previous_ripple == fishing.last_ripple or fishing.last_ripple != fishing.line_end:
+				return "A new ripple must start exactly where the line touches water."
+			fishing.set_action_input("test", false)
+			var slack_error := _check_slack_line(dt, ticks)
+			if not slack_error.is_empty():
+				return slack_error
+			continue
 		if outcome == "snap":
 			fishing.tension = 99.9
 			var overloaded_progress: float = fishing.progress
@@ -1025,14 +1051,48 @@ func _check_lake_fishing() -> String:
 				fishing.secondary_action()
 			for tick in ticks:
 				_advance_fishing(dt)
+				if fishing.phase == LAKE_FISHING.Phase.READY:
+					break
 			if fishing.phase != LAKE_FISHING.Phase.READY or fishing.backpack.items.size() != 1:
 				return "Releasing the catch must leave the backpack empty of that fish."
+			if fishing.release_splash_age >= LAKE_FISHING.RELEASE_SPLASH_DURATION \
+					or fishing.release_splash_at.y != fishing.landing_point.y:
+				return "Releasing or dropping a fish must leave a splash at the water surface."
 	var difficulty_error := _check_fishing_difficulty()
 	if not difficulty_error.is_empty():
 		return difficulty_error
 	fishing.leave()
 	if fishing.active or actor.fishing_stance or not is_equal_approx(actor.anchor_x, CHARACTER.START_X):
 		return "Leaving fishing changed the player's position or stance."
+	return ""
+
+
+func _check_slack_line(dt: float, ticks: int) -> String:
+	for tick in ticks:
+		_advance_fishing(dt)
+		if fishing.tension == 0.0:
+			break
+	for tick in ceili(.85 * ticks):
+		_advance_fishing(dt)
+	if fishing.tension_meter.value != 0.0 or fishing.tension_outline.border_color != LAKE_FISHING.METER_BORDER:
+		return "Brief slack should leave the empty meter visible without an alarm."
+	for tick in ceili(.25 * ticks):
+		_advance_fishing(dt)
+	if fishing.tension_outline.border_color == LAKE_FISHING.METER_BORDER or not fishing.prompt.text.contains("Line slack"):
+		return "Sustained slack should warn on the empty meter before the fish escapes."
+	fishing.set_action_input("test", true)
+	_advance_fishing(dt)
+	fishing.set_action_input("test", false)
+	if fishing.slack_time != 0.0 or fishing.tension_outline.border_color != LAKE_FISHING.METER_BORDER:
+		return "Reeling during the warning must recover tension and cancel the alert."
+	for tick in ceili(2.4 * ticks):
+		_advance_fishing(dt)
+	if fishing.phase != LAKE_FISHING.Phase.REELING:
+		return "Recovering the line must restart the full slack grace period."
+	for tick in ceili(.5 * ticks):
+		_advance_fishing(dt)
+	if fishing.phase != LAKE_FISHING.Phase.READY or not fishing.prompt.text.contains("Fish escaped"):
+		return "The fish must escape after the line stays slack through the warning."
 	return ""
 
 

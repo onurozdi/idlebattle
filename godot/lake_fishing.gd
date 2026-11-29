@@ -16,19 +16,23 @@ const LIFTED_FISH_SCALE := 1.12
 const LINE_RELEASE := .49
 const HOOK_WINDOW := 1.1
 const HOOK_DURATION := .32
-const LINE_OVERLOAD_LIMIT := 1.5
+const LINE_WARNING_DURATION := 1.5
+const SLACK_WARNING_DELAY := 1.0
 const LAND_DURATION := .54
+const RELEASE_SPLASH_DURATION := .72
 const RIPPLE_LIFETIME := .88
 const RIPPLE_SPACING := 6.0
+const METER_BORDER := Color("#f1c674")
+const METER_ALERT := Color("#ff4848")
 const FISH := [
-	{"label": "Lake Perch", "preferred_rod": 1, "chance": 55.0, "fight": .12, "length": 28.0, "kg": .65, "price": 22, "cells": 2, "region": Rect2(55, 210, 530, 290)},
-	{"label": "Lake Trout", "preferred_rod": 2, "chance": 30.0, "fight": .32, "length": 39.0, "kg": 1.45, "price": 38, "cells": 2, "region": Rect2(697, 237, 644, 251)},
-	{"label": "Northern Pike", "preferred_rod": 3, "chance": 15.0, "fight": .57, "length": 51.0, "kg": 3.90, "price": 60, "cells": 3, "region": Rect2(1420, 256, 719, 228)},
+	{"label": "Lake Perch", "preferred_rod": 1, "chance": 55.0, "fight": .12, "length": 28.0, "kg": .65, "value_per_cell": 14, "region": Rect2(55, 210, 530, 290)},
+	{"label": "Lake Trout", "preferred_rod": 2, "chance": 30.0, "fight": .32, "length": 39.0, "kg": 1.45, "value_per_cell": 24, "region": Rect2(697, 237, 644, 251)},
+	{"label": "Northern Pike", "preferred_rod": 3, "chance": 15.0, "fight": .57, "length": 51.0, "kg": 3.90, "value_per_cell": 38, "region": Rect2(1420, 256, 719, 228)},
 ]
 const SIZES := [
-	{"label": "Small", "level": 1, "chance": .58, "length_scale": .78, "weight_scale": .54, "price_scale": .64},
-	{"label": "Medium", "level": 2, "chance": .34, "length_scale": 1.0, "weight_scale": 1.0, "price_scale": 1.0},
-	{"label": "Trophy", "level": 3, "chance": .08, "length_scale": 1.28, "weight_scale": 1.95, "price_scale": 2.35},
+	{"label": "Small", "level": 1, "chance": .58, "length_scale": .78, "weight_scale": .54, "rarity_bonus": 1.0},
+	{"label": "Medium", "level": 2, "chance": .34, "length_scale": 1.0, "weight_scale": 1.0, "rarity_bonus": 1.10},
+	{"label": "Trophy", "level": 3, "chance": .08, "length_scale": 1.28, "weight_scale": 1.95, "rarity_bonus": 1.20},
 ]
 
 enum Phase { READY, CASTING, WAITING, BITE, SETTING, REELING, LANDING, CAUGHT, RELEASING }
@@ -47,6 +51,7 @@ var pulse := 0.0
 var progress := 0.0
 var tension := 0.0
 var overload_time := 0.0
+var slack_time := 0.0
 var pulling := false
 var cast_direction := 1.0
 var cast_point := Vector2.ZERO
@@ -54,6 +59,9 @@ var landing_point := Vector2.ZERO
 var flight_origin := Vector2.ZERO
 var line_end := Vector2.ZERO
 var splash := 0.0
+var release_splash_age := RELEASE_SPLASH_DURATION
+var release_splash_at := Vector2.ZERO
+var release_splash_scale := 1.0
 var wake_ripples: Array[Vector3] = []
 var last_ripple := Vector2.INF
 var line_length := 0.0
@@ -73,6 +81,7 @@ var tension_meter: ProgressBar
 var reel_meter: ProgressBar
 var meter_panel: PanelContainer
 var meter_fill: StyleBoxFlat
+var tension_outline: StyleBoxFlat
 var backpack: Panel
 
 
@@ -90,6 +99,7 @@ func enter(angler: Node2D) -> void:
 	actor.move_speed = 0.0
 	actor.fishing_stance = true
 	actor.rod.set_level(level)
+	release_splash_age = RELEASE_SPLASH_DURATION
 	_reset_line()
 	show()
 	ui.show()
@@ -182,7 +192,8 @@ static func size_catch(species: Dictionary, sample: float) -> Dictionary:
 	catch_data.length_scale = size.length_scale
 	catch_data.length = species.length * size.length_scale
 	catch_data.kg = snappedf(species.kg * size.weight_scale, .01)
-	catch_data.price = roundi(species.price * size.price_scale)
+	catch_data.cells = size.level
+	catch_data.price = roundi(species.value_per_cell * catch_data.cells * size.rarity_bonus)
 	return catch_data
 
 
@@ -211,6 +222,7 @@ func advance(delta: float) -> void:
 	time += delta
 	elapsed += delta
 	splash = maxf(0.0, splash - delta)
+	release_splash_age = minf(RELEASE_SPLASH_DURATION, release_splash_age + delta)
 	_age_wake(delta)
 	pulse = maxf(0.0, pulse - delta)
 	pulling = false
@@ -246,6 +258,12 @@ func advance(delta: float) -> void:
 			_advance_swing(delta)
 		Phase.RELEASING:
 			line_end = release_origin + Vector2(cast_direction * 84.0 * time, (SWING_GRAVITY * .5 * time - 20.0) * time)
+			var tail: Vector2 = line_end + Vector2.from_angle(_fish_angle()) * fish.length * LIFTED_FISH_SCALE * .88
+			var contact := tail if tail.y > line_end.y else line_end
+			if contact.y >= landing_point.y and release_splash_age >= RELEASE_SPLASH_DURATION:
+				release_splash_age = 0.0
+				release_splash_at = Vector2(contact.x, landing_point.y)
+				release_splash_scale = clampf(fish.length / 34.0, .72, 1.60)
 			if line_end.y >= landing_point.y:
 				_reset_line("Fish released · Cast again")
 	var lifting := phase == Phase.LANDING or phase == Phase.CAUGHT
@@ -270,24 +288,32 @@ func _reel(delta: float) -> void:
 	var pull_load := (19.0 + surge + resistance * 25.0) * (1.0 + shortage * 1.25) * (1.0 - advantage * .18)
 	var load_rate := pull_load if pulling else -34.0 + surge * .4 - advantage * 4.0
 	var was_overloaded := tension >= 100.0
+	var was_slack := tension == 0.0
 	tension = clampf(tension + delta * load_rate, 0.0, 100.0)
 	if tension >= 100.0:
 		pulse = 0.0
 		if was_overloaded:
 			overload_time += delta
-		if overload_time >= LINE_OVERLOAD_LIMIT:
+		if overload_time >= LINE_WARNING_DURATION:
 			_reset_line("Line snapped · Cast again")
 			return
 	else:
 		overload_time = 0.0
+	if tension == 0.0:
+		if was_slack:
+			slack_time += delta
+		if slack_time >= SLACK_WARNING_DELAY + LINE_WARNING_DURATION:
+			_reset_line("Fish escaped · Cast again")
+			return
+	else:
+		slack_time = 0.0
 	if pulling and tension < 100.0:
 		var pull_speed := (.34 - resistance * .15) * (1.0 - shortage * .24) * (1.0 + advantage * .22)
 		progress = minf(progress + delta * pull_speed, 1.0)
-	var surface := cast_point.lerp(landing_point, progress)
-	line_end = surface + Vector2(0.0, 5.0 + sin(time * 8.0) * 3.0)
-	if pulling and (last_ripple == Vector2.INF or last_ripple.distance_to(surface) >= RIPPLE_SPACING):
-		wake_ripples.append(Vector3(surface.x, surface.y, 0.0))
-		last_ripple = surface
+	line_end = cast_point.lerp(landing_point, progress)
+	if pulling and (last_ripple == Vector2.INF or last_ripple.distance_to(line_end) >= RIPPLE_SPACING):
+		wake_ripples.append(Vector3(line_end.x, line_end.y, 0.0))
+		last_ripple = line_end
 	if progress >= 1.0:
 		splash = .32
 		previous_tip = actor.rod.line_tip()
@@ -340,6 +366,7 @@ func _reset_line(message := "") -> void:
 	progress = 0.0
 	tension = 12.0
 	overload_time = 0.0
+	slack_time = 0.0
 	pulse = 0.0
 	wake_ripples.clear()
 	last_ripple = Vector2.INF
@@ -349,7 +376,11 @@ func _reset_line(message := "") -> void:
 
 
 func _draw() -> void:
-	if not active or phase == Phase.READY or (phase == Phase.CASTING and time < LINE_RELEASE):
+	if not active:
+		return
+	if release_splash_age < RELEASE_SPLASH_DURATION:
+		_draw_release_splash()
+	if phase == Phase.READY or (phase == Phase.CASTING and time < LINE_RELEASE):
 		return
 	var tip: Vector2 = actor.rod.line_tip()
 	_draw_wake()
@@ -380,7 +411,7 @@ func _draw_wake() -> void:
 	for ripple in wake_ripples:
 		var age := ripple.z / RIPPLE_LIFETIME
 		var opacity := pow(1.0 - age, 1.45)
-		var center := Vector2(ripple.x + cast_direction * age * 4.0, ripple.y)
+		var center := Vector2(ripple.x, ripple.y)
 		var radius := lerpf(7.0, 32.0, pow(age, .76))
 		var phase_offset := ripple.x * .19 + ripple.y * .12
 		_draw_wave_crest(center + Vector2(0, 2), Vector2(radius, radius * .3), Vector2(.06, 3.02),
@@ -396,10 +427,9 @@ func _draw_wake() -> void:
 			var shimmer := .65 + .35 * sin(elapsed * 14.0 + phase_offset + bead)
 			draw_rect(Rect2(crest.round(), Vector2(2 + bead % 2, 1)), Color(.85, 1.0, .97, opacity * shimmer))
 	if phase == Phase.REELING and pulling:
-		var surface := cast_point.lerp(landing_point, progress)
-		var wake_center := surface + Vector2(cast_direction * 5.0, 1.0)
+		var wake_center := line_end
 		var edge := Vector2(15.0 + tension * .09, 4.7)
-		draw_set_transform(wake_center + Vector2(0, 1), 0.0, Vector2(1.0, .31))
+		draw_set_transform(wake_center, 0.0, Vector2(1.0, .31))
 		draw_circle(Vector2.ZERO, edge.x, Color(.15, .47, .56, .23))
 		draw_set_transform(Vector2.ZERO)
 		_draw_wave_crest(wake_center, edge, Vector2(.2, 2.91), elapsed * 17.0, Color("#c7f6eddb"), 1.65)
@@ -408,7 +438,7 @@ func _draw_wake() -> void:
 		for drop in 5:
 			var arc := fposmod(elapsed * (1.9 + drop * .26) + drop * .31, 1.0)
 			var offset := Vector2(cast_direction * (3.0 + arc * (15.0 + drop * 3.0)), sin(arc * PI) * (-5.0 - drop * 1.9))
-			draw_rect(Rect2((surface + offset).round(), Vector2(2, 2 if drop < 2 else 1)), Color(.77, .95, .96, sin(arc * PI) * .86))
+			draw_rect(Rect2((wake_center + offset).round(), Vector2(2, 2 if drop < 2 else 1)), Color(.77, .95, .96, sin(arc * PI) * .86))
 
 
 func _draw_wave_crest(center: Vector2, radius: Vector2, span: Vector2, offset: float, color: Color, width: float) -> void:
@@ -420,16 +450,33 @@ func _draw_wave_crest(center: Vector2, radius: Vector2, span: Vector2, offset: f
 	draw_polyline(points, color, width, true)
 
 
+func _draw_release_splash() -> void:
+	var fraction := release_splash_age / RELEASE_SPLASH_DURATION
+	var fade := 1.0 - fraction
+	var radius := lerpf(4.0, 42.0, pow(fraction, .65)) * release_splash_scale
+	_draw_wave_crest(release_splash_at, Vector2(radius, radius * .28), Vector2(0.0, TAU), 2.0, Color(.64, .87, .91, fade * .82), 1.4)
+	_draw_wave_crest(release_splash_at, Vector2(radius * .65, radius * .17), Vector2(0.0, TAU), 5.0, Color(.85, .97, .94, fade * .92), 1.1)
+	for index in 10:
+		var spread := (index - 4.5) * 17.0
+		var lift := 100.0 + (index * 7 % 5) * 19.0
+		var height := (-lift + 320.0 * release_splash_age) * release_splash_age
+		if height >= 0.0:
+			continue
+		var droplet := release_splash_at + Vector2(spread * release_splash_age, height) * release_splash_scale
+		draw_rect(Rect2(droplet.round(), Vector2(2, 2 + index % 2)), Color(.79, .96, 1.0, fade))
+
+
+func _fish_angle() -> float:
+	var spin := cast_direction * time * 2.8 if phase == Phase.RELEASING else 0.0
+	return PI * .5 - swing_angle + spin + sin(elapsed * 14.0) * .065
+
+
 func _draw_fish() -> void:
 	var region: Rect2 = fish.region
 	var length: float = fish.length * LIFTED_FISH_SCALE
 	var size := Vector2(length, length * region.size.y / region.size.x)
-	var suspended := phase != Phase.RELEASING
-	var center := suspended_fish_position() if suspended else line_end
-	var angle := PI * .5 - swing_angle
-	if not suspended:
-		angle += cast_direction * time * 2.8
-	draw_set_transform(center, angle + sin(elapsed * 14.0) * .065)
+	var center := line_end if phase == Phase.RELEASING else suspended_fish_position()
+	draw_set_transform(center, _fish_angle())
 	var bounds := Rect2(-size * Vector2(.04, .59), size)
 	draw_texture_rect_region(FISH_ATLAS, bounds.grow(.8), region, Color("#303224c4"))
 	draw_texture_rect_region(FISH_ATLAS, bounds, region)
@@ -469,6 +516,7 @@ func _make_ui() -> void:
 	meter_panel = meters.get_parent()
 	tension_meter = _add_meter(meters, "Line tension", Color("#e5ad5e"))
 	meter_fill = tension_meter.get_theme_stylebox("fill") as StyleBoxFlat
+	tension_outline = (tension_meter.get_node("Outline") as Panel).get_theme_stylebox("panel") as StyleBoxFlat
 	reel_meter = _add_meter(meters, "Reel progress", Color("#78bda9"))
 	backpack = FISHING_BACKPACK.new()
 	backpack.catch_placed.connect(func(label: String): _reset_line("%s kept" % label))
@@ -517,7 +565,7 @@ func _add_meter(row: HBoxContainer, label: String, color: Color) -> ProgressBar:
 	caption.text = label
 	column.add_child(caption)
 	var track := Control.new()
-	track.custom_minimum_size = Vector2(128, 9)
+	track.custom_minimum_size = Vector2(128, 13)
 	column.add_child(track)
 	var meter := ProgressBar.new()
 	track.add_child(meter)
@@ -526,6 +574,16 @@ func _add_meter(row: HBoxContainer, label: String, color: Color) -> ProgressBar:
 	var fill := StyleBoxFlat.new()
 	fill.bg_color = color
 	meter.add_theme_stylebox_override("fill", fill)
+	var border := StyleBoxFlat.new()
+	border.draw_center = false
+	border.border_color = METER_BORDER
+	border.set_border_width_all(1)
+	var outline := Panel.new()
+	outline.name = "Outline"
+	outline.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	outline.add_theme_stylebox_override("panel", border)
+	meter.add_child(outline)
+	outline.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	return meter
 
 
@@ -561,6 +619,8 @@ func _set_labels(action: String, message: String) -> void:
 func _reel_hint() -> String:
 	if tension >= 100.0:
 		return "Line under strain · Release to ease tension!"
+	if slack_time >= SLACK_WARNING_DELAY:
+		return "Line slack · Reel in before the fish escapes!"
 	return "Fish Lv. %d · Reel in short bursts" % fish.level if fish.level > level else "Hold to reel · Release to ease tension"
 
 
@@ -569,9 +629,14 @@ func _update_meters() -> void:
 		tension_meter.value = tension
 		reel_meter.value = progress * 100.0
 		meter_fill.bg_color = Color("#e06a55") if tension >= 75.0 else Color("#e5ad5e")
+		tension_outline.border_color = METER_BORDER
+		var shake := 0.0
 		if tension >= 100.0:
 			meter_fill.bg_color = Color("#ff3737")
-			tension_meter.position.x = sin(overload_time * TAU * 16.0) * 4.0
-		else:
-			tension_meter.position.x = 0.0
+			shake = sin(overload_time * TAU * 16.0) * 4.0
+		elif slack_time >= SLACK_WARNING_DELAY:
+			var warning := slack_time - SLACK_WARNING_DELAY
+			tension_outline.border_color = METER_ALERT.lerp(METER_BORDER, .25 + .25 * cos(warning * TAU * 5.0))
+			shake = sin(warning * TAU * 16.0) * 4.0
+		tension_meter.position.x = shake
 		prompt.text = _reel_hint()

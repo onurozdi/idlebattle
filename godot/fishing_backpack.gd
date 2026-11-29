@@ -173,7 +173,8 @@ func _refresh() -> void:
 		summary.text = "%s · %s Lv. %d · %.2f kg · $%d" % [pending.label, pending.size_label, pending.level, pending.kg, pending.price]
 		var cells := footprint()
 		var status := "Select a cell, then Place" if fits else "Doesn't fit here"
-		footprint_label.text = "%d × %d · %d cells · %s" % [cells.x, cells.y, pending.cells, status]
+		var unit := "cell" if pending.cells == 1 else "cells"
+		footprint_label.text = "%d × %d · %d %s · %s" % [cells.x, cells.y, pending.cells, unit, status]
 		footprint_label.modulate = Color.WHITE if fits else Color("#ff9788")
 	else:
 		summary.text = "Select a fish to move it" if not items.is_empty() else "Empty backpack"
@@ -227,7 +228,8 @@ func _draw_icon(fish: Dictionary, bounds: Rect2i, rotated: bool, tint: Color) ->
 	var region: Rect2 = fish.region
 	var center := GRID_ORIGIN + (Vector2(bounds.position) + Vector2(bounds.size) * .5) * CELL
 	var box := Vector2(fish.cells * CELL - 12.0, CELL - 8.0)
-	var icon_scale := minf(box.x / region.size.x, box.y / region.size.y) * minf(1.0, fish.length_scale / 1.28)
+	var size_scale := 1.0 if fish.cells == 1 else minf(1.0, fish.length_scale / 1.28)
+	var icon_scale := minf(box.x / region.size.x, box.y / region.size.y) * size_scale
 	var icon := region.size * icon_scale
 	draw_set_transform(center, PI * .5 if rotated else 0.0)
 	draw_texture_rect_region(FISH_ATLAS, Rect2(-icon * .5, icon), region, tint)
