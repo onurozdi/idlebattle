@@ -95,6 +95,8 @@ const STAGE_WIDTH := 1440.0
 const STAGE_LEFT := 32.0
 const STAGE_RIGHT := STAGE_WIDTH - 33.0
 var anchor_x := START_X
+var walking_surface: Callable
+var _surface_grade := 0.0
 var move_speed := 0.0
 var fishing_stance := false
 var holstered := false
@@ -315,12 +317,12 @@ func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_R
 			cast_time = minf(cast_time, CAST_WINDUP_TIME)
 	var next_x := anchor_x + move_speed * delta
 	anchor_x = clampf(next_x, left, right)
+	_surface_grade = (_ground_at(anchor_x + 14.0) - _ground_at(anchor_x - 14.0)) / 28.0
 	if not is_equal_approx(anchor_x, next_x):
 		move_speed = 0.0
 	if not is_zero_approx(move_speed):
 		gait_direction = signf(move_speed)
-		var stride_length := lerpf(lerpf(WALK_STRIDE, RUN_STRIDE, run_blend), 34.0, crouch_blend)
-		gait_phase = fposmod(gait_phase + delta * absf(move_speed) / stride_length, 1.0)
+		gait_phase = fposmod(gait_phase + delta * absf(move_speed) / _stride_length(), 1.0)
 	gait_weight = move_toward(gait_weight, float(not is_zero_approx(move_speed)), delta * 10.0)
 	_pose(delta)
 	if cast_time >= CAST_LENGTH:
@@ -353,7 +355,8 @@ func _pose(delta: float) -> void:
 	var run_bob := 2.4 + 2.7 * cos((gait_phase - .08) * TAU * 2.0)
 	var bob := lerpf(walk_bob, run_bob, run_blend) * gait_weight * (1.0 - .61 * crouch_blend)
 	bob *= 1.0 - .28 * free_run
-	var root := Vector2(anchor_x, GROUND - 50 + bob + 18.0 * crouch_blend)
+	var knee_flex := minf(absf(_surface_grade) * 12.0, 8.0)
+	var root := Vector2(anchor_x, _ground_at(anchor_x) - 50 + bob + knee_flex + 18.0 * crouch_blend)
 	_move_part("hips", root, lean, delta)
 	_move_part("torso", root, lean, delta)
 	_move_part("head", root + _flip(Vector2(-1, -35).rotated(lean)), lean * .4, delta)
@@ -479,9 +482,18 @@ func _elbow_angle(reach: Vector2, distance: float) -> float:
 	return reach.angle() - PI * .5 + offset
 
 
+func _ground_at(x: float) -> float:
+	return float(walking_surface.call(x)) if walking_surface.is_valid() else GROUND
+
+
+func _stride_length() -> float:
+	var flat_stride := lerpf(lerpf(WALK_STRIDE, RUN_STRIDE, run_blend), 34.0, crouch_blend)
+	return flat_stride * (1.0 - minf(absf(_surface_grade) * .42, .30))
+
+
 func _pose_leg(side: String, phase: float, hip: Vector2, travel: float, delta: float, free_run: float) -> void:
 	var stance := lerpf(lerpf(.63, .42, run_blend), .74, crouch_blend)
-	var stride := lerpf(lerpf(WALK_STRIDE, RUN_STRIDE, run_blend), 34.0, crouch_blend)
+	var stride := _stride_length()
 	var half_step := stance * stride * .5
 	var x: float
 	var height := 0.0
@@ -502,8 +514,13 @@ func _pose_leg(side: String, phase: float, hip: Vector2, travel: float, delta: f
 		height = lerpf(clearance, 10.5, free_run) * sin(PI * recovery)
 		roll = lerpf(toe_off, -.24, smoothstep(.12, .85, swing))
 	roll *= travel * gait_weight
+	var step_x := x * travel * gait_weight
+	var tread_x := hip.x + step_x * facing
+	if walking_surface.is_valid():
+		roll += atan2(_ground_at(tread_x + 6.0) - _ground_at(tread_x - 6.0), 12.0) * facing
 	var pivot := Vector2(BOOT_TOE if roll > 0.0 else BOOT_HEEL, BOOT_SOLE)
-	var ankle_target := Vector2(x * travel * gait_weight + pivot.x, GROUND - hip.y - height * gait_weight)
+	var ground := _ground_at(tread_x + pivot.x * facing)
+	var ankle_target := Vector2(step_x + pivot.x, ground - hip.y - height * gait_weight)
 	ankle_target -= pivot.rotated(roll)
 	var min_reach := sqrt(LEG * LEG + SHIN * SHIN + 2.0 * LEG * SHIN * cos(KNEE_LIMIT))
 	var reach := clampf(ankle_target.length(), min_reach, LEG + SHIN - .05)
@@ -797,6 +814,7 @@ func reset_pose() -> void:
 	magazine_rounds = [MAGAZINE_CAPACITY, RIFLE_CAPACITY]
 	_equip(equipped)
 	anchor_x = START_X
+	_surface_grade = 0.0
 	move_speed = 0
 	gait_phase = 0.0
 	gait_weight = 0.0

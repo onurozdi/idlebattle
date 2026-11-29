@@ -22,6 +22,7 @@ class Drop:
 
 var drops: Array[Drop] = []
 var horizontal_limits := Vector2(-INF, INF)
+var walking_surface: Callable
 
 
 func throw_item(item: Dictionary, at: Vector2, direction: float, surface_y: float, water: bool) -> Drop:
@@ -60,6 +61,8 @@ func _advance_drop(drop: Drop, delta: float) -> void:
 	drop.at += drop.velocity * delta
 	if not drop.water:
 		drop.at.x = clampf(drop.at.x, horizontal_limits.x, horizontal_limits.y)
+		if walking_surface.is_valid():
+			drop.surface_y = walking_surface.call(drop.at.x)
 	drop.angle += drop.spin * delta
 	var along := Vector2.from_angle(drop.angle) * drop.size.x * .5
 	var across := Vector2(-along.normalized().y, along.normalized().x) * drop.size.y * _roll_scale(drop) * .5
@@ -77,7 +80,12 @@ func _advance_drop(drop: Drop, delta: float) -> void:
 		drop.bounced = true
 	else:
 		drop.angle = 0.0 if cos(drop.angle) >= 0.0 else PI
-		drop.at.y = drop.surface_y - drop.size.y * .32
+		var slope := 0.0
+		if walking_surface.is_valid():
+			var span := drop.size.x * .5
+			slope = atan2(walking_surface.call(drop.at.x + span) - walking_surface.call(drop.at.x - span), drop.size.x)
+		drop.angle += slope
+		drop.at.y = drop.surface_y - drop.size.y * .32 * cos(slope)
 		drop.settled = true
 
 

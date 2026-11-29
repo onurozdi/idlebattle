@@ -26,7 +26,9 @@ const EXIT_RANGE := 34.0
 const MARKET_X := 735.0
 const WATERFRONT_LEFT := -1010.0
 const BOAT_WALK_LIMIT := -826.0
-const BOAT_STERN_X := -646.0
+const RAMP_DECK_X := -651.0
+const RAMP_PIER_X := -569.0
+const BOAT_DECK_Y := DECK_Y + 54.0
 const BOAT_BOARDING_X := -696.0
 const PIER_ENTRY_X := -503.0
 enum Target { DEER, BEAR, SNAKE, BOAR }
@@ -139,6 +141,7 @@ func _ready() -> void:
 		drops.horizontal_limits = Vector2(CHARACTER.STAGE_LEFT, CHARACTER.STAGE_RIGHT)
 		add_child(drops)
 	town_drops.horizontal_limits.x = BOAT_WALK_LIMIT
+	town_drops.walking_surface = _harbor_floor_y
 	town_drops.hide()
 	var dock_layer := CanvasLayer.new()
 	add_child(dock_layer)
@@ -586,7 +589,8 @@ func _drop_item(item: Dictionary, from_catch: bool) -> void:
 		return
 	var over_water: bool = not in_town and (fishing.active or actor.anchor_x >= LAKE_FISHING.OPEN_WATER_LEFT)
 	var at: Vector2 = actor.parts.hand.global_position
-	_room_drops().throw_item(item, at, actor.facing, LAKE_FISHING.LAND_SURFACE_Y if over_water else DECK_Y, over_water)
+	var surface := LAKE_FISHING.LAND_SURFACE_Y if over_water else _room_floor_y(at.x)
+	_room_drops().throw_item(item, at, actor.facing, surface, over_water)
 
 
 func _finish_pickup() -> void:
@@ -604,7 +608,7 @@ func _world_action() -> WorldAction:
 		return WorldAction.WOODS
 	if _room_drops().nearest(actor.anchor_x) != null:
 		return WorldAction.TAKE
-	if in_town and actor.anchor_x <= BOAT_STERN_X:
+	if in_town and actor.anchor_x <= RAMP_DECK_X:
 		return WorldAction.SAIL
 	if in_town and absf(actor.anchor_x - MARKET_X) <= 70.0:
 		return WorldAction.SELL
@@ -634,13 +638,14 @@ func _switch_room(to_town: bool, dock_entry := INF) -> void:
 	elif not to_town and _lake_art == null:
 		_lake_art = load(LAKE_PATH)
 	in_town = to_town
+	actor.walking_surface = _harbor_floor_y if to_town else Callable()
 	actor.holstered = to_town
 	actor.move_speed = 0.0
 	actor.anchor_x = CHARACTER.STAGE_RIGHT - 22.0 if to_town else CHARACTER.STAGE_LEFT + 22.0
 	actor.facing = -1.0 if to_town else 1.0
 	if dock_entry != INF:
 		actor.anchor_x = dock_entry
-		actor.facing = 1.0 if dock_entry <= BOAT_STERN_X else -1.0
+		actor.facing = 1.0 if dock_entry <= RAMP_DECK_X else -1.0
 	aim_point = Vector2(STAGE_WIDTH - 150.0 if to_town else 410.0, 315.0)
 	actor.aim = aim_point
 	actor.last_pose.clear()
@@ -667,6 +672,15 @@ func _switch_room(to_town: bool, dock_entry := INF) -> void:
 		button.disabled = to_town
 	_update_world_action()
 	queue_redraw()
+
+
+func _harbor_floor_y(x: float) -> float:
+	var position_on_ramp := clampf(inverse_lerp(RAMP_DECK_X, RAMP_PIER_X, x), 0.0, 1.0)
+	return lerpf(BOAT_DECK_Y, DECK_Y, position_on_ramp)
+
+
+func _room_floor_y(x: float) -> float:
+	return _harbor_floor_y(x) if in_town else DECK_Y
 
 
 func _sail() -> void:
@@ -771,7 +785,7 @@ func _update_world_action() -> void:
 	money_label.text = "$%d" % cash
 	if action == WorldAction.NONE:
 		return
-	var anchor := Vector2(actor.anchor_x, DECK_Y - 118.0)
+	var anchor := Vector2(actor.anchor_x, _room_floor_y(actor.anchor_x) - 118.0)
 	match action:
 		WorldAction.TOWN: context_button.text = "To the town  E / X"
 		WorldAction.WOODS: context_button.text = "To the woods  E / X"
@@ -852,7 +866,7 @@ func _update_fishing_notice(delta: float) -> void:
 	fishing_notice.visible = notice_time > 0.0
 	if not fishing_notice.visible:
 		return
-	var anchor := Vector2(actor.anchor_x, DECK_Y - 130.0 - (1.45 - notice_time) * 28.0)
+	var anchor := Vector2(actor.anchor_x, _room_floor_y(actor.anchor_x) - 130.0 - (1.45 - notice_time) * 28.0)
 	var screen := get_viewport().get_canvas_transform() * anchor
 	fishing_notice.position = Vector2(clampf(screen.x - fishing_notice.size.x * .5, 8.0, get_viewport_rect().size.x - fishing_notice.size.x - 8.0), screen.y)
 	fishing_notice.modulate.a = minf(1.0, notice_time / .48)
