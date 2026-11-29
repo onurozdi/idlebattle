@@ -701,7 +701,7 @@ func _moor_boat() -> void:
 
 
 func _advance_sea(delta: float) -> void:
-	var course := Vector2(
+	var helm := Vector2(
 		float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) -
 		float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT)),
 		float(Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN)) -
@@ -709,7 +709,7 @@ func _advance_sea(delta: float) -> void:
 	for pad: int in Input.get_connected_joypads():
 		var stick := Vector2(Input.get_joy_axis(pad, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad, JOY_AXIS_LEFT_Y))
 		if stick.length_squared() > .22 * .22:
-			course = stick
+			helm = stick
 		var key := Vector2i(pad, JOY_BUTTON_X)
 		var interact := Input.is_joy_button_pressed(pad, JOY_BUTTON_X)
 		var was_down: bool = pad_buttons.get(key, false)
@@ -717,9 +717,9 @@ func _advance_sea(delta: float) -> void:
 		if interact and not was_down and sea.can_moor():
 			_moor_boat()
 			return
-	if helm_stick.course != Vector2.ZERO:
-		course = helm_stick.course
-	sea.advance(delta, course.limit_length())
+	if helm_stick.axes != Vector2.ZERO:
+		helm = helm_stick.axes
+	sea.advance(delta, helm)
 	animal.return_home(delta)
 	woods_drops.advance(delta)
 	town_drops.advance(delta)
@@ -998,9 +998,9 @@ func _make_controls() -> void:
 	helm_stick.position = Vector2(24, 420)
 	layer.add_child(helm_stick)
 	helm_hint = Label.new()
-	helm_hint.text = "Steer  WASD / Left Stick"
-	helm_hint.position = Vector2(360, 491)
-	helm_hint.size.x = 240
+	helm_hint.text = "↑ / W  Forward    ↓ / S  Reverse    ← → / A D  Turn"
+	helm_hint.position = Vector2(240, 491)
+	helm_hint.size.x = 480
 	helm_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	helm_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	helm_hint.add_theme_font_size_override("font_size", 13)
@@ -1487,15 +1487,50 @@ func _check_sailing() -> String:
 	if not at_sea or actor.visible or not sea.camera.is_current():
 		return "Set Sail must hand the view and controls over to the boat."
 	var mooring: Vector2 = sea.ship.position
-	for tick in 210:
+	for tick in 60:
 		sea.advance(step, Vector2.RIGHT)
+	if sea.ship.position != mooring or angle_difference(PI * .5, sea.ship.rotation) <= .25:
+		return "The helm must change the heading without applying throttle."
+	for tick in 60:
+		sea.advance(step, Vector2.LEFT)
+	for tick in 180:
+		sea.advance(step, Vector2.UP)
 	if (sea.can_moor() or sea.hull != 100 or sea.camera.position != sea.ship.position
 			or sea._wake.is_empty() or sea._wake.size() > OPEN_SEAS.MAX_WAKE_PATCHES):
 		return "Leaving harbor must center the camera, preserve the hull and emit a bounded wake."
-	for tick in 370:
+	var original_patch := sea._wake.back() as OPEN_SEAS.WakePatch
+	var original_start := original_patch.start
+	var original_end := original_patch.end
+	for tick in 72:
+		sea.advance(step, Vector2(1.0, -1.0))
+	var newest_patch := sea._wake.back() as OPEN_SEAS.WakePatch
+	if (not sea._wake.has(original_patch) or original_patch.start != original_start or original_patch.end != original_end
+			or absf((original_end - original_start).angle_to(newest_patch.end - newest_patch.start)) < .3):
+		return "Foam must preserve its original position and follow the curve of the turn."
+	var heading := sea.ship.rotation
+	var reverse_start := sea.ship.position
+	for tick in 210:
 		sea.advance(step, Vector2.DOWN)
+		if sea.speed >= 0.0:
+			reverse_start = sea.ship.position
+	if (sea.speed >= 0.0 or not is_equal_approx(heading, sea.ship.rotation)
+			or (sea.ship.position - reverse_start).dot(Vector2.from_angle(heading)) >= -20.0):
+		return "Reverse must move the boat stern-first without changing its heading."
+	sea.launch()
+	# Approach the exposed reef southeast of the harbor.
+	sea.ship.position = mooring + Vector2(352.0, 0.0)
+	for tick in 350:
+		sea.advance(step, Vector2.UP)
+		if sea.hull < 100:
+			break
 	if sea.hull >= 100 or sea.top_speed() >= OPEN_SEAS.CRUISE_SPEED:
 		return "A head-on reef collision must damage the hull and reduce top speed."
+	if sea.camera.offset.length() <= 0.0 or sea.camera.offset.length() > 3.5:
+		return "Hull damage must give the camera a small impact shake."
+	for tick in 32:
+		sea.advance(step, Vector2.ZERO)
+	if sea.camera.offset != Vector2.ZERO:
+		return "The impact shake must settle back to a centered view."
 	var after_reef := sea.hull
 	sea.ship.position = mooring + Vector2(-78, 13)
 	sea.ship.rotation = -PI * .5

@@ -3,33 +3,37 @@ extends Node2D
 const CHART := preload("res://assets/open-seas.webp")
 const BOAT := preload("res://assets/sea-boat.webp")
 const GEOMETRY := preload("res://sea_geometry.gd")
-const NAVIGATION_MARGIN := Vector2(480.0, 270.0)
+const NAVIGATION_MARGIN := Vector2(484.0, 274.0)
 const HEADING_COUNT := 16
 const HEADING_STEP := TAU / HEADING_COUNT
 const FRAME_SIZE := Vector2(132, 146)
 const FOAM_SIZE := Vector2(48, 34)
 const CRUISE_SPEED := 218.0
 const MIN_CRUISE_SPEED := 76.0
+const REVERSE_SPEED_RATIO := .42
 const ACCELERATION := 195.0
-const DECELERATION := 256.0
-const TURN_RATE := 3.5
+const COAST_DECELERATION := 164.0
+const BRAKING := 285.0
+const IDLE_TURN_RATE := .72
+const TURN_RATE := 1.48
 const MOOR_RANGE := 94.0
 const WAKE_LIFETIME := 1.05
-const WAKE_SPACING := 15.0
-const MAX_WAKE_PATCHES := 16
+const WAKE_SPACING := 13.0
+const MAX_WAKE_PATCHES := 18
 const SHORE_LAYER := 4
+const HIT_SHAKE_DURATION := .24
 
 class WakePatch:
-	var position: Vector2
-	var angle: float
+	var start: Vector2
+	var end: Vector2
 	var strength: float
 	var variant: int
 	var age := 0.0
 
-	func _init(at: Vector2, travel_angle: float, throttle: float, pattern: int) -> void:
-		position = at
-		angle = travel_angle
-		strength = throttle
+	func _init(from: Vector2, to: Vector2, force: float, pattern: int) -> void:
+		start = from
+		end = to
+		strength = force
 		variant = pattern
 
 var ship: CharacterBody2D
@@ -39,9 +43,13 @@ var hull := 100
 var impact_time := 0.0
 var last_damage := 0
 var _wake: Array[WakePatch] = []
-var _previous_stern := Vector2.INF
+var _wake_anchor := Vector2.INF
+var _wake_tip := Vector2.INF
+var _wake_strength := 0.0
 var _foam_variant := 0
 var _shore_contact_time := 0.0
+var _shake_time := 0.0
+var _shake_impulse := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -88,11 +96,13 @@ func launch() -> void:
 	ship.position = GEOMETRY.HARBOR
 	ship.rotation = PI * .5
 	camera.position = ship.position
+	camera.offset = Vector2.ZERO
 	speed = 0.0
 	impact_time = 0.0
 	last_damage = 0
 	_shore_contact_time = 0.0
-	_previous_stern = Vector2.INF
+	_shake_time = 0.0
+	_wake_anchor = Vector2.INF
 	_wake.clear()
 	show()
 	camera.enabled = true
@@ -114,39 +124,51 @@ func top_speed() -> float:
 	return lerpf(MIN_CRUISE_SPEED, CRUISE_SPEED, float(hull) / 100.0)
 
 
-func advance(delta: float, course: Vector2) -> void:
+func advance(delta: float, helm: Vector2) -> void:
 	impact_time = maxf(0.0, impact_time - delta)
 	_shore_contact_time = maxf(0.0, _shore_contact_time - delta)
-	var throttle := minf(1.0, course.length())
-	var target_speed := 0.0
-	if throttle > 0.0:
-		ship.rotation = rotate_toward(ship.rotation, course.angle(), TURN_RATE * delta)
-		var alignment := maxf(0.0, Vector2.from_angle(ship.rotation).dot(course.normalized()))
-		target_speed = top_speed() * throttle * alignment
-	speed = move_toward(speed, target_speed, delta * (ACCELERATION if target_speed > speed else DECELERATION))
-	var travel := Vector2.from_angle(ship.rotation)
+	_shake_time = maxf(0.0, _shake_time - delta)
+	var throttle := clampf(-helm.y, -1.0, 1.0)
+	var target_speed := top_speed() * throttle
+	if throttle < 0.0:
+		target_speed *= REVERSE_SPEED_RATIO
+	var rate := ACCELERATION
+	if speed * target_speed < 0.0:
+		rate = BRAKING
+	elif absf(target_speed) < absf(speed):
+		rate = COAST_DECELERATION
+	speed = move_toward(speed, target_speed, rate * delta)
+	var turn_rate := lerpf(IDLE_TURN_RATE, TURN_RATE, clampf(absf(speed) / CRUISE_SPEED, 0.0, 1.0))
+	ship.rotation = wrapf(ship.rotation + clampf(helm.x, -1.0, 1.0) * turn_rate * delta, -PI, PI)
+	var velocity := Vector2.from_angle(ship.rotation) * speed
 	var before := ship.position
-	if speed > 0.0:
-		var collision := ship.move_and_collide(travel * speed * delta)
+	if not is_zero_approx(speed):
+		var collision := ship.move_and_collide(velocity * delta)
 		if collision != null:
-			_hit_shore(speed * -travel.dot(collision.get_normal()))
-			# Keep the part of this movement parallel to the coast.
-			ship.move_and_collide(collision.get_remainder().slide(collision.get_normal()))
+			var normal := collision.get_normal()
+			_hit_shore(-velocity.dot(normal), normal)
+			ship.move_and_collide(collision.get_remainder().slide(normal))
 	ship.position = ship.position.clamp(NAVIGATION_MARGIN, GEOMETRY.MAP_SIZE - NAVIGATION_MARGIN)
 	camera.position = ship.position
+	var shake := _shake_time / HIT_SHAKE_DURATION
+	var wave := (1.0 - shake) * TAU * 2.5
+	camera.offset = (_shake_impulse * cos(wave) + _shake_impulse.orthogonal() * sin(wave) * .32) * shake * shake
 	_update_wake(delta, before.distance_to(ship.position) / delta)
 	queue_redraw()
 
 
-func _hit_shore(impact_speed: float) -> void:
+func _hit_shore(impact_speed: float, normal: Vector2) -> void:
 	var new_contact := _shore_contact_time == 0.0
 	_shore_contact_time = .14
 	if impact_speed > 22.0:
 		speed *= .38
 		if new_contact and hull > 0:
-			last_damage = mini(hull, roundi(lerpf(4.0, 18.0, clampf(impact_speed / CRUISE_SPEED, 0.0, 1.0))))
+			var force := clampf(impact_speed / CRUISE_SPEED, 0.0, 1.0)
+			last_damage = mini(hull, roundi(lerpf(4.0, 18.0, force)))
 			hull -= last_damage
 			impact_time = .9
+			_shake_time = HIT_SHAKE_DURATION
+			_shake_impulse = normal * lerpf(1.5, 3.5, force)
 
 
 func _stern_position() -> Vector2:
@@ -162,30 +184,39 @@ func _update_wake(delta: float, water_speed: float) -> void:
 		_wake[i].age += delta
 		if _wake[i].age >= WAKE_LIFETIME:
 			_wake.remove_at(i)
-	if water_speed < 23.0 or speed < 18.0:
-		_previous_stern = Vector2.INF
+	if water_speed < 23.0 or absf(speed) < 18.0:
+		_wake_anchor = Vector2.INF
 		return
-	var stern := _stern_position()
-	if _previous_stern != Vector2.INF and stern.distance_squared_to(_previous_stern) < WAKE_SPACING * WAKE_SPACING:
+	_wake_tip = _stern_position()
+	_wake_strength = clampf(water_speed / CRUISE_SPEED, .25, 1.0)
+	if _wake_anchor == Vector2.INF:
+		_wake_anchor = _wake_tip
+	if _wake_tip.distance_squared_to(_wake_anchor) < WAKE_SPACING * WAKE_SPACING:
 		return
 	if _wake.size() == MAX_WAKE_PATCHES:
 		_wake.pop_front()
-	var strength := clampf(water_speed / CRUISE_SPEED, .25, 1.0)
-	_wake.append(WakePatch.new(stern, ship.rotation, strength, _foam_variant))
+	_wake.append(WakePatch.new(_wake_anchor, _wake_tip, _wake_strength, _foam_variant))
 	_foam_variant = (_foam_variant + 1) % 3
-	_previous_stern = stern
+	_wake_anchor = _wake_tip
+
+
+func _draw_wake_patch(start: Vector2, end: Vector2, age: float, strength: float, variant: int) -> void:
+	var section := end - start
+	var lifetime := age / WAKE_LIFETIME
+	var width := lerpf(.64, 1.64, lifetime) * lerpf(.72, 1.0, strength)
+	var size := Vector2(section.length() + 10.0, FOAM_SIZE.y * width)
+	var opacity := (1.0 - lifetime) * lerpf(.32, .85, strength)
+	var source := Rect2(Vector2(FOAM_SIZE.x * variant, FRAME_SIZE.y * 4), FOAM_SIZE)
+	draw_set_transform(start.lerp(end, .5), section.angle())
+	draw_texture_rect_region(BOAT, Rect2(-size * .5, size), source, Color(1, 1, 1, opacity))
 
 
 func _draw() -> void:
-	# All foam patches are small shared-atlas draws that stay where the stern passed.
+	# Connected sections follow the recorded stern track in world space.
 	for patch in _wake:
-		var lifetime := patch.age / WAKE_LIFETIME
-		var width := lerpf(.64, 1.64, lifetime) * lerpf(.72, 1.0, patch.strength)
-		var size := Vector2(FOAM_SIZE.x, FOAM_SIZE.y * width)
-		var opacity := (1.0 - lifetime) * lerpf(.32, .85, patch.strength)
-		var source := Rect2(Vector2(FOAM_SIZE.x * patch.variant, FRAME_SIZE.y * 4), FOAM_SIZE)
-		draw_set_transform(patch.position, patch.angle)
-		draw_texture_rect_region(BOAT, Rect2(Vector2(-size.x * .80, -size.y * .5), size), source, Color(1, 1, 1, opacity))
+		_draw_wake_patch(patch.start, patch.end, patch.age, patch.strength, patch.variant)
+	if _wake_anchor != Vector2.INF and _wake_tip.distance_squared_to(_wake_anchor) > 4.0:
+		_draw_wake_patch(_wake_anchor, _wake_tip, 0.0, _wake_strength, _foam_variant)
 	draw_set_transform(Vector2.ZERO)
 	if ship == null:
 		return
