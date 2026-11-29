@@ -10,7 +10,7 @@ const LAKE_FISHING := preload("res://lake_fishing.gd")
 const LAKE := preload("res://assets/lake.webp")
 const DECK_Y := 378.0
 const HITS_PER_LEVEL := 4
-const STAGE_WIDTH := 1440.0
+const STAGE_WIDTH := CHARACTER.STAGE_WIDTH
 const VIEW_ZOOM := .85
 const HALF_VIEW := 480.0 / VIEW_ZOOM
 const PISTOL_INTERVAL := .24
@@ -357,7 +357,7 @@ func _take_animal_damage(damage: int) -> void:
 	player_health = maxi(0, player_health - damage)
 	_update_player_health()
 	if player_health == 0:
-		actor.fall()
+		actor.fall(actor.anchor_x - animal.lane)
 
 
 func _update_player_health() -> void:
@@ -516,7 +516,8 @@ func _self_test() -> void:
 		push_error("Cast failed to raise the hand and keep the rod anchored.")
 		get_tree().quit(1)
 		return
-	actor.fall()
+	actor.fall_rng.seed = 12345
+	actor.fall(1.0)
 	if hand.position.distance_to(before) > 1.0 or actor.joints.size() != actor.parts.size() - 1:
 		push_error("Ragdoll did not inherit the current animation pose.")
 		get_tree().quit(1)
@@ -524,12 +525,30 @@ func _self_test() -> void:
 	for step in 205 * ticks:
 		await get_tree().physics_frame
 	var torso: RigidBody2D = actor.parts.torso
-	if torso.position.y < DECK_Y - 32.0 or torso.position.y > DECK_Y + 4.0:
+	if not actor.fall_settled or absf(sin(torso.rotation)) < .80 \
+			or torso.position.y < DECK_Y - 23.0 or torso.position.y > DECK_Y + 4.0:
 		push_error("Ragdoll did not settle on the deck: %s, %s" % [torso.position, torso.linear_velocity])
 		get_tree().quit(1)
 		return
+	var resting_parts := {}
+	for part: RigidBody2D in actor.parts.values():
+		resting_parts[part] = part.global_transform
+	for step in 45 * ticks:
+		await get_tree().physics_frame
+	for part: RigidBody2D in resting_parts:
+		if part.global_transform != resting_parts[part] or not part.freeze:
+			push_error("A settled player limb moved after the fall.")
+			get_tree().quit(1)
+			return
+	for joint in actor.joints:
+		var drawn_angle := angle_difference(joint.parent_art.global_rotation, joint.child_art.global_rotation)
+		if drawn_angle < joint.lower - .001 or drawn_angle > joint.upper + .001 \
+				or joint.child_art.global_position.distance_to(joint.parent_art.to_global(joint.parent_socket)) > .01:
+			push_error("A settled player limb broke its hinge arc or socket alignment.")
+			get_tree().quit(1)
+			return
 	actor.reset_pose()
-	if actor.fallen or not torso.freeze or not actor.joints.is_empty():
+	if actor.fallen or actor.fall_settled or not torso.freeze or not actor.joints.is_empty():
 		push_error("Reset failed to restore animation.")
 		get_tree().quit(1)
 		return

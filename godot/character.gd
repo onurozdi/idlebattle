@@ -30,6 +30,8 @@ const BOOT_HEEL := -2.5
 const BOOT_TOE := 12.5
 const BOOT_SOLE := 11.0
 const KNEE_LIMIT := 2.26
+const FALL_SETTLE_DELAY := .30
+const FALL_REST_BLEND := .32
 # Time, shoulder, elbow, and rod angle. The other hand follows the reel.
 const CAST_KEYS := [
 	Vector4(0, .13, -1.32, -.57),
@@ -67,14 +69,25 @@ var aim := Vector2(650, 313)
 var recoil := 0.0
 var facing := 1.0
 var fallen := false
+var fall_settled := false
+var fall_time := 0.0
+var fall_direction := 1.0
+var grounded_time := 0.0
+var rest_elapsed := -1.0
+var rest_hip_pose := Transform2D.IDENTITY
+var rest_hip_angle := 0.0
+var rest_floor_offset := 0.0
+var rest_joint_angles := PackedVector2Array()
+var fall_rng := RandomNumberGenerator.new()
 var cast_time := -1.0
 var gait_phase := 0.0
 var gait_weight := 0.0
 var run_blend := 1.0
 var gait_direction := 1.0
 const START_X := 135.0
+const STAGE_WIDTH := 1440.0
 const STAGE_LEFT := 32.0
-const STAGE_RIGHT := 1407.0
+const STAGE_RIGHT := STAGE_WIDTH - 33.0
 var anchor_x := START_X
 var move_speed := 0.0
 var fishing_stance := false
@@ -172,6 +185,7 @@ func _part(key: String, tile: int, size: Vector2, pivot: Vector2, shape_center: 
 	body.linear_damp = 1.8
 	body.angular_damp = 3.0
 	body.z_index = layer
+	body.max_contacts_reported = 2
 
 	var image := Sprite2D.new()
 	var texture := AtlasTexture.new()
@@ -227,8 +241,8 @@ func fire_weapon() -> bool:
 
 func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_RIGHT, health_percent := 100) -> void:
 	if fallen:
-		for joint in joints:
-			joint.enforce(delta)
+		if not fall_settled:
+			_advance_fall(delta)
 		return
 	elapsed += delta
 	recoil = move_toward(recoil, 0.0, delta * 2.8)
@@ -262,7 +276,7 @@ func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_R
 
 
 func _process(_delta: float) -> void:
-	if fallen:
+	if fallen and not fall_settled:
 		for joint in joints:
 			joint.sync_art()
 
@@ -514,7 +528,7 @@ func _connect_bodies(a: String, b: String, clockwise: float, counterclockwise: f
 	joints.append(joint)
 
 
-func fall() -> void:
+func fall(push_direction := 0.0) -> void:
 	if fallen:
 		return
 	fallen = true
@@ -535,15 +549,126 @@ func fall() -> void:
 		_connect_bodies("torso", side + "_arm", 2.58, 2.58)
 		_connect_bodies(side + "_arm", side + "_forearm", 0.0, 2.64)
 		_connect_bodies(side + "_forearm", "far_hand" if side == "far" else "hand", 1.67, 1.67)
-	var kick := Vector2(facing * 77, -49)
+	fall_direction = signf(push_direction)
+	if is_zero_approx(fall_direction):
+		fall_direction = -1.0 if fall_rng.randf() < .5 else 1.0
+	var spin := fall_direction * fall_rng.randf_range(3.3, 4.3)
+	var carry := Vector2(fall_direction * 12.0 + move_speed * .18, 8.0)
+	var hip: Vector2 = parts.hips.global_position
 	for key: String in parts:
 		var body: RigidBody2D = parts[key]
+		var offset := body.global_position - hip
+		var tangent := Vector2(-offset.y, offset.x)
 		body.collision_mask = 1
 		body.freeze = false
 		body.sleeping = false
-		body.linear_velocity = velocities[key] + kick
-		body.angular_velocity = angular_velocities[key]
+		body.linear_velocity = carry + tangent * spin + velocities[key] * .18
+		body.angular_velocity = spin + angular_velocities[key] * .18 + fall_rng.randf_range(-1.2, 1.2)
 	queue_redraw()
+
+
+func _advance_fall(delta: float) -> void:
+	if rest_elapsed >= 0.0:
+		_blend_fall_rest(delta)
+		return
+	fall_time += delta
+	for joint in joints:
+		joint.enforce(delta)
+	var torso: RigidBody2D = parts.torso
+	var lean := angle_difference(0.0, torso.rotation)
+	var lying_down := absf(sin(lean)) >= .80 and torso.position.y >= GROUND - 23.0
+	var supported := false
+	for body: RigidBody2D in parts.values():
+		if body.get_contact_count() > 0:
+			supported = true
+			break
+	if not lying_down:
+		if fall_time < .55 and lean * fall_direction < 1.28:
+			# Carry the upper body past the knees before ground contact settles the pose.
+			torso.angular_velocity += fall_direction * 27.0 * delta
+		elif supported and fall_time >= 1.05:
+			_begin_fall_rest(lean)
+		grounded_time = 0.0
+		return
+	if not supported:
+		grounded_time = maxf(0.0, grounded_time - delta)
+		return
+	grounded_time += delta
+	var drag := exp(-9.0 * delta)
+	for body: RigidBody2D in parts.values():
+		body.linear_velocity.x *= drag
+		body.angular_velocity *= drag
+	var torso_moving := torso.linear_velocity.length() > 18.0 or absf(torso.angular_velocity) > 1.4
+	if grounded_time < FALL_SETTLE_DELAY or (torso_moving and grounded_time < .60):
+		return
+	_stop_fall_bodies()
+	for joint in joints:
+		joint.sync_art()
+	fall_settled = true
+
+
+func _stop_fall_bodies() -> void:
+	for body: RigidBody2D in parts.values():
+		body.linear_velocity = Vector2.ZERO
+		body.angular_velocity = 0.0
+		body.freeze = true
+
+
+func _begin_fall_rest(lean: float) -> void:
+	# If a limb still props up the body, finish at floor level from the current pose.
+	_stop_fall_bodies()
+	rest_hip_pose = parts.hips.global_transform
+	var direction := signf(lean) if absf(lean) > .35 else fall_direction
+	rest_hip_angle = direction * fall_rng.randf_range(1.45, 1.64)
+	rest_floor_offset = _ragdoll_bounds().end.y - (global_position.y + GROUND)
+	var near_fold := fall_rng.randf_range(.25, .70) * facing
+	var far_fold := fall_rng.randf_range(.20, .53) * facing
+	rest_joint_angles.resize(joints.size())
+	for i in joints.size():
+		var joint: PinJoint2D = joints[i]
+		var limb := String(joint.child_body.name)
+		var fold := far_fold if limb.begins_with("far_") else near_fold
+		var rest_angle := 0.0
+		match limb.get_slice("_", 1):
+			"thigh": rest_angle = -.5 * fold
+			"shin": rest_angle = fold
+			"arm": rest_angle = .5 * fold
+			"forearm": rest_angle = -fold
+		rest_joint_angles[i] = Vector2(clampf(joint.relative_angle(), joint.lower, joint.upper), clampf(rest_angle, joint.lower, joint.upper))
+	rest_elapsed = 0.0
+
+
+func _blend_fall_rest(delta: float) -> void:
+	rest_elapsed += delta
+	var blend := smoothstep(0.0, FALL_REST_BLEND, rest_elapsed)
+	parts.hips.global_transform = Transform2D(lerp_angle(rest_hip_pose.get_rotation(), rest_hip_angle, blend), rest_hip_pose.origin)
+	for i in joints.size():
+		var joint: PinJoint2D = joints[i]
+		var angles := rest_joint_angles[i]
+		var angle := lerpf(angles.x, angles.y, blend)
+		joint.child_body.global_transform = Transform2D(joint.parent_body.global_rotation + angle, joint.parent_body.to_global(joint.parent_socket))
+	var floor_y := global_position.y + GROUND + rest_floor_offset * (1.0 - blend)
+	var bounds := _ragdoll_bounds()
+	var correction := Vector2(
+		maxf(0.0, global_position.x - bounds.position.x) + minf(0.0, global_position.x + STAGE_WIDTH - bounds.end.x),
+		floor_y - bounds.end.y)
+	for body: RigidBody2D in parts.values():
+		body.global_position += correction
+	for joint in joints:
+		joint.sync_art()
+	fall_settled = rest_elapsed >= FALL_REST_BLEND
+
+
+func _ragdoll_bounds() -> Rect2:
+	var bounds := Rect2()
+	for body: RigidBody2D in parts.values():
+		var collider: CollisionShape2D = body.get_node("HurtShape")
+		var capsule := collider.shape as CapsuleShape2D
+		var shaft := capsule.height * .5 - capsule.radius
+		var extent := Vector2.ONE * capsule.radius + Vector2.DOWN.rotated(collider.global_rotation).abs() * shaft
+		var part_bounds := Rect2(collider.global_position - extent, extent * 2.0)
+		bounds = bounds.merge(part_bounds) if bounds.has_area() else part_bounds
+	return bounds
 
 
 func reset_pose() -> void:
@@ -561,6 +686,10 @@ func reset_pose() -> void:
 		body.collision_mask = 0
 		body.get_node("Art").transform = Transform2D.IDENTITY
 	fallen = false
+	fall_settled = false
+	fall_time = 0.0
+	grounded_time = 0.0
+	rest_elapsed = -1.0
 	cast_time = -1.0
 	fishing_stance = false
 	rod_lift = 0.0
