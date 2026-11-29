@@ -1,9 +1,9 @@
 extends Node2D
 
-const MODEL := preload("res://assets/sea-workboat.glb")
-const CRANE := preload("res://assets/deck-crane.glb")
+const MODEL_PATH := "res://assets/sea-workboat.glb"
+const CRANE_PATH := "res://assets/deck-crane.glb"
 const TEXTURE_SIZE := 152
-const CAMERA_AT := Vector3(0.0, 200.0, 188.0)
+const CAMERA_AT := Vector3(0.0, 200.0, 211.0)
 const STERN_DISTANCE := 52.0
 
 var _viewport: SubViewport
@@ -20,9 +20,11 @@ func _ready() -> void:
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_viewport)
 
-	_boat = MODEL.instantiate()
+	var model: PackedScene = load(MODEL_PATH)
+	_boat = model.instantiate()
 	_viewport.add_child(_boat)
-	var crane: Node3D = CRANE.instantiate()
+	var crane_model: PackedScene = load(CRANE_PATH)
+	var crane: Node3D = crane_model.instantiate()
 	crane.position = Vector3(-15.2, 9.5, 0.0)
 	_boat.add_child(crane)
 	var camera := Camera3D.new()

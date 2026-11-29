@@ -9,8 +9,8 @@ const BOAR := preload("res://boar.gd")
 const SHOT_RANGE := preload("res://shot_range.gd")
 const LAKE_FISHING := preload("res://lake_fishing.gd")
 const DROPPED_ITEMS := preload("res://dropped_items.gd")
-const LAKE := preload("res://assets/lake.webp")
-const TOWN := preload("res://assets/town-waterfront.webp")
+const LAKE_PATH := "res://assets/lake.webp"
+const TOWN_PATH := "res://assets/town-waterfront.webp"
 const DOCK_CRANE := preload("res://assets/harbor-crane.webp")
 const OPEN_SEAS := preload("res://open_seas.gd")
 const HELM_STICK := preload("res://helm_stick.gd")
@@ -46,6 +46,8 @@ var animal: Node2D
 var shot_range: Node2D
 var camera: Camera2D
 var sea: OPEN_SEAS
+var _lake_art: Texture2D
+var _town_art: Texture2D
 var helm_stick: HELM_STICK
 var helm_hint: Label
 var fishing: Node2D
@@ -115,8 +117,6 @@ func _ready() -> void:
 	camera.zoom = Vector2.ONE * VIEW_ZOOM
 	camera.position = Vector2(HALF_VIEW, 270.0)
 	add_child(camera)
-	sea = OPEN_SEAS.new()
-	add_child(sea)
 	shot_range = SHOT_RANGE.new()
 	shot_range.z_index = 15
 	add_child(shot_range)
@@ -155,10 +155,14 @@ func _ready() -> void:
 	_held_item_changed({})
 	Input.joy_connection_changed.connect(_on_joy_connection_changed)
 	_select_target(0)
-	if "--self-test" in OS.get_cmdline_user_args():
+	var args := OS.get_cmdline_user_args()
+	if "--self-test" in args:
+		_lake_art = load(LAKE_PATH)
 		_self_test.call_deferred()
-	elif "--harbor-start" in OS.get_cmdline_user_args():
+	elif "--harbor-start" in args:
 		_switch_room(true, PIER_ENTRY_X)
+	else:
+		_lake_art = load(LAKE_PATH)
 
 
 func _physics_process(delta: float) -> void:
@@ -627,6 +631,10 @@ func _use_world_action(source: Variant = null) -> void:
 
 
 func _switch_room(to_town: bool, dock_entry := INF) -> void:
+	if to_town and _town_art == null:
+		_town_art = load(TOWN_PATH)
+	elif not to_town and _lake_art == null:
+		_lake_art = load(LAKE_PATH)
 	in_town = to_town
 	actor.holstered = to_town
 	actor.move_speed = 0.0
@@ -664,6 +672,9 @@ func _switch_room(to_town: bool, dock_entry := INF) -> void:
 
 
 func _sail() -> void:
+	if sea == null:
+		sea = OPEN_SEAS.new()
+		add_child(sea)
 	at_sea = true
 	actor.hide()
 	town_drops.hide()
@@ -1156,10 +1167,10 @@ func _draw() -> void:
 	if at_sea:
 		return
 	if in_town:
-		draw_texture_rect(TOWN, Rect2(Vector2(WATERFRONT_LEFT, -51.0), TOWN.get_size()), false)
+		draw_texture_rect(_town_art, Rect2(Vector2(WATERFRONT_LEFT, -51.0), _town_art.get_size()), false)
 		draw_texture(DOCK_CRANE, Vector2(DOCK_CRANE_X, DECK_Y) - DOCK_CRANE.get_size() * .5)
 		return
-	draw_texture_rect(LAKE, Rect2(0, -51, STAGE_WIDTH, 642), false)
+	draw_texture_rect(_lake_art, Rect2(0, -51, STAGE_WIDTH, 642), false)
 	var deck: Rect2 = deck_blocks[0]
 	for x in range(18, int(STAGE_WIDTH), 92):
 		draw_rect(Rect2(x, DECK_Y, 10, 76), Color("#4b3429"))

@@ -1,6 +1,6 @@
 extends Node2D
 
-const CHART := preload("res://assets/open-seas.webp")
+const CHART_PATH := "res://assets/open-seas.webp"
 const FOAM_ATLAS := preload("res://assets/sea-boat.webp")
 const BOAT_VIEW := preload("res://sea_boat_view.gd")
 const GEOMETRY := preload("res://sea_geometry.gd")
@@ -54,7 +54,7 @@ var _boat_view: BOAT_VIEW
 
 func _ready() -> void:
 	var landscape := Sprite2D.new()
-	landscape.texture = CHART
+	landscape.texture = load(CHART_PATH)
 	landscape.centered = false
 	landscape.show_behind_parent = true
 	add_child(landscape)
