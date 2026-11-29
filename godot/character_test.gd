@@ -10,8 +10,7 @@ const SHOT_RANGE := preload("res://shot_range.gd")
 const LAKE_FISHING := preload("res://lake_fishing.gd")
 const DROPPED_ITEMS := preload("res://dropped_items.gd")
 const LAKE_PATH := "res://assets/lake.webp"
-const TOWN_PATH := "res://assets/town-waterfront.webp"
-const DOCK_CRANE := preload("res://assets/harbor-crane.webp")
+const TOWN_PATH := "res://assets/town-waterfront-skiff.webp"
 const OPEN_SEAS := preload("res://open_seas.gd")
 const HELM_STICK := preload("res://helm_stick.gd")
 const DECK_Y := 378.0
@@ -26,10 +25,9 @@ const RIFLE_MAX_EXTRA_SPREAD := 7.0
 const EXIT_RANGE := 34.0
 const MARKET_X := 735.0
 const WATERFRONT_LEFT := -1010.0
-const BOAT_WALK_LIMIT := -934.0
-const BOAT_STERN_X := -626.0
-const BOAT_BOARDING_X := -699.0
-const DOCK_CRANE_X := -752.0
+const BOAT_WALK_LIMIT := -826.0
+const BOAT_STERN_X := -646.0
+const BOAT_BOARDING_X := -696.0
 const PIER_ENTRY_X := -503.0
 enum Target { DEER, BEAR, SNAKE, BOAR }
 enum WorldAction { NONE, TOWN, WOODS, TAKE, SELL, SAIL }
@@ -1168,7 +1166,6 @@ func _draw() -> void:
 		return
 	if in_town:
 		draw_texture_rect(_town_art, Rect2(Vector2(WATERFRONT_LEFT, -51.0), _town_art.get_size()), false)
-		draw_texture(DOCK_CRANE, Vector2(DOCK_CRANE_X, DECK_Y) - DOCK_CRANE.get_size() * .5)
 		return
 	draw_texture_rect(_lake_art, Rect2(0, -51, STAGE_WIDTH, 642), false)
 	var deck: Rect2 = deck_blocks[0]

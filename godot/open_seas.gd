@@ -78,9 +78,10 @@ func _ready() -> void:
 	ship.position = GEOMETRY.HARBOR
 	var collider := CollisionShape2D.new()
 	var keel := CapsuleShape2D.new()
-	keel.radius = 14.0
-	keel.height = 94.0
+	keel.radius = 10.4
+	keel.height = 66.0
 	collider.shape = keel
+	collider.position.x = -3.0
 	collider.rotation = PI * .5
 	ship.add_child(collider)
 	add_child(ship)
@@ -184,7 +185,7 @@ func _update_wake(delta: float, water_speed: float) -> void:
 	if water_speed < 23.0 or absf(speed) < 18.0:
 		_wake_anchor = Vector2.INF
 		return
-	_wake_tip = ship.position - Vector2.from_angle(ship.rotation) * BOAT_VIEW.STERN_DISTANCE
+	_wake_tip = ship.position - Vector2.from_angle(ship.rotation) * BOAT_VIEW.PROP_DISTANCE
 	_wake_strength = clampf(water_speed / CRUISE_SPEED, .25, 1.0)
 	if _wake_anchor == Vector2.INF:
 		_wake_anchor = _wake_tip
@@ -201,7 +202,7 @@ func _draw_wake_patch(start: Vector2, end: Vector2, age: float, strength: float,
 	var section := end - start
 	var lifetime := age / WAKE_LIFETIME
 	var width := lerpf(.64, 1.64, lifetime) * lerpf(.72, 1.0, strength)
-	var size := Vector2(section.length() + 10.0, FOAM_SIZE.y * width)
+	var size := Vector2(section.length() + 10.0, FOAM_SIZE.y * width * .70)
 	var opacity := (1.0 - lifetime) * lerpf(.32, .85, strength)
 	var source := Rect2(Vector2(FOAM_SIZE.x * variant, FOAM_ATLAS_Y), FOAM_SIZE)
 	draw_set_transform(start.lerp(end, .5), section.angle())

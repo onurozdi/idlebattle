@@ -1,10 +1,9 @@
 extends Node2D
 
-const MODEL_PATH := "res://assets/sea-workboat.glb"
-const CRANE_PATH := "res://assets/deck-crane.glb"
-const TEXTURE_SIZE := 152
+const MODEL_PATH := "res://assets/starter-skiff.glb"
+const TEXTURE_SIZE := 104
 const CAMERA_AT := Vector3(0.0, 200.0, 211.0)
-const STERN_DISTANCE := 52.0
+const PROP_DISTANCE := 38.0
 
 var _viewport: SubViewport
 var _boat: Node3D
@@ -23,10 +22,6 @@ func _ready() -> void:
 	var model: PackedScene = load(MODEL_PATH)
 	_boat = model.instantiate()
 	_viewport.add_child(_boat)
-	var crane_model: PackedScene = load(CRANE_PATH)
-	var crane: Node3D = crane_model.instantiate()
-	crane.position = Vector3(-15.2, 9.5, 0.0)
-	_boat.add_child(crane)
 	var camera := Camera3D.new()
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	camera.size = TEXTURE_SIZE
