@@ -28,7 +28,7 @@ const ANIMALS := [DEER, BEAR, SNAKE, BOAR]
 const ANIMAL_NAMES := ["Deer", "Bear", "Snake", "Boar"]
 const PAD_ACTIONS := {JOY_BUTTON_X: "cast", JOY_BUTTON_B: "fall", JOY_BUTTON_Y: "reset",
 	JOY_BUTTON_LEFT_SHOULDER: "reload", JOY_BUTTON_RIGHT_SHOULDER: "switch_weapon",
-	JOY_BUTTON_BACK: "backpack", JOY_BUTTON_LEFT_STICK: "crouch"}
+	JOY_BUTTON_BACK: "backpack", JOY_BUTTON_LEFT_STICK: "crouch", JOY_BUTTON_START: "demo"}
 const BAG_DIRECTIONS := {JOY_BUTTON_DPAD_LEFT: Vector2i.LEFT, JOY_BUTTON_DPAD_RIGHT: Vector2i.RIGHT,
 	JOY_BUTTON_DPAD_UP: Vector2i.UP, JOY_BUTTON_DPAD_DOWN: Vector2i.DOWN}
 
@@ -49,10 +49,19 @@ var crouch_button: Button
 var title_label: Label
 var money_label: Label
 var combat_buttons: Array[Button] = []
-var target_picker: OptionButton
+var target_picker: Button
 var player_health_label: Label
+var player_health_meter: ProgressBar
 var ammo_button: Button
-var shore_rod_picker: OptionButton
+var shoot_button: Button
+var shore_drag_button: Button
+var shore_actions: PanelContainer
+var demo_toggle: Button
+var demo_menu: PanelContainer
+var demo_rod_button: Button
+var demo_entries: Array[Button] = []
+var demo_index := 0
+@export var demo_tools_enabled := true
 var fishing_notice: Label
 var notice_time := 0.0
 var weapon_button: Button
@@ -134,6 +143,9 @@ func _physics_process(delta: float) -> void:
 	if fishing.active:
 		_advance_fishing(delta)
 		return
+	if demo_menu.visible:
+		_poll_demo_pads()
+		return
 	if mouse_aim:
 		aim_point = get_global_mouse_position()
 	var movement := float(Input.is_physical_key_pressed(KEY_RIGHT) or Input.is_physical_key_pressed(KEY_D))
@@ -153,7 +165,10 @@ func _physics_process(delta: float) -> void:
 				if fishing.backpack.visible:
 					_bag_pad_action(control)
 				elif PAD_ACTIONS.has(control):
-					_command(PAD_ACTIONS[control])
+					var command: String = PAD_ACTIONS[control]
+					if control == JOY_BUTTON_LEFT_SHOULDER and actor.rod_in_hand:
+						command = "drag"
+					_command(command)
 			pad_buttons[key] = down
 		_set_fire_input(pad, Input.get_joy_axis(pad, JOY_AXIS_TRIGGER_RIGHT) > .45)
 	var bag_open: bool = fishing.backpack.visible
@@ -177,7 +192,7 @@ func _physics_process(delta: float) -> void:
 	if actor.fallen:
 		status.text = "Player down" if player_health == 0 else "Ragdoll"
 	elif in_town:
-		status.text = "Crouching" if actor.crouching else "Town"
+		status.text = "Crouching" if actor.crouching else ""
 	elif animal.fallen:
 		status.text = "%s down" % ANIMAL_NAMES[target]
 	elif target == Target.BEAR and animal.aggro:
@@ -187,7 +202,7 @@ func _physics_process(delta: float) -> void:
 	elif target == Target.BOAR and animal.aggro:
 		status.text = "Ram" if animal.attack_time >= 0.0 else "Charging"
 	else:
-		status.text = "Crouching" if actor.crouching else ("Casting" if actor.cast_time >= 0.0 else "Aim")
+		status.text = "Crouching" if actor.crouching else ""
 	queue_redraw()
 
 
@@ -204,12 +219,13 @@ func _enter_fishing() -> void:
 	rifle_burst_shots = 0
 	actor.crouching = false
 	context_button.hide()
-	backpack_button.hide()
+	backpack_button.disabled = true
 	crouch_button.hide()
 	fishing_button.disabled = true
 	for button in combat_buttons:
 		button.disabled = true
-	shore_rod_picker.hide()
+	shore_actions.hide()
+	demo_toggle.disabled = true
 	status.text = "Casting"
 	queue_redraw()
 
@@ -219,8 +235,8 @@ func _leave_fishing() -> void:
 	held_fire.clear()
 	for button in combat_buttons:
 		button.disabled = in_town
-	backpack_button.show()
 	crouch_button.show()
+	demo_toggle.disabled = false
 	_update_world_action()
 	_update_ammo()
 	queue_redraw()
@@ -258,6 +274,7 @@ func _advance_fishing(delta: float) -> void:
 		_advance_combatants(delta, 0.0)
 	if fishing.active and actor.fishing_stance:
 		status.text = "Fishing"
+		backpack_button.disabled = fishing.phase != LAKE_FISHING.Phase.CAUGHT
 	_follow_camera(delta)
 	shot_cooldown = maxf(0.0, shot_cooldown - delta)
 	shot_range.advance(delta)
@@ -331,7 +348,8 @@ func _bag_pad_action(control: int) -> void:
 	match control:
 		JOY_BUTTON_X: fishing.backpack.use_selected()
 		JOY_BUTTON_B: fishing.backpack.drop_selection()
-		JOY_BUTTON_Y, JOY_BUTTON_BACK: fishing.backpack.close()
+		JOY_BUTTON_Y: fishing.backpack.stow_held()
+		JOY_BUTTON_BACK: fishing.backpack.close()
 		JOY_BUTTON_RIGHT_SHOULDER: fishing.backpack.rotate()
 		JOY_BUTTON_LEFT_SHOULDER: fishing.backpack.select_for_move()
 		_:
@@ -340,6 +358,15 @@ func _bag_pad_action(control: int) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if demo_menu.visible:
+		if event is InputEventKey and event.pressed and not event.echo:
+			match event.physical_keycode:
+				KEY_TAB, KEY_ESCAPE: _toggle_demo()
+				KEY_UP: _move_demo_focus(-1)
+				KEY_DOWN: _move_demo_focus(1)
+				KEY_LEFT: _use_demo_entry(-1)
+				KEY_RIGHT, KEY_E, KEY_ENTER: _use_demo_entry(1)
+		return
 	if fishing.backpack.visible:
 		if event is InputEventKey and event.pressed and not event.echo:
 			match event.physical_keycode:
@@ -379,6 +406,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_BACKSPACE: _command("reset")
 			KEY_I: _command("backpack")
 			KEY_C: _command("crouch")
+			KEY_G: _command("drag")
+			KEY_TAB: _command("demo")
 			KEY_SPACE: _set_fire_input("key", true)
 			KEY_1: _select_target(0)
 			KEY_2: _select_target(1)
@@ -387,6 +416,11 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _command(command: String) -> void:
+	if command == "demo":
+		_toggle_demo()
+		return
+	if demo_menu.visible and command != "reset":
+		return
 	if command == "backpack":
 		if fishing.active:
 			fishing.toggle_bag()
@@ -404,6 +438,9 @@ func _command(command: String) -> void:
 		return
 	match command:
 		"cast": _use_world_action()
+		"drag":
+			fishing.cycle_drag()
+			_update_world_action()
 		"crouch":
 			if not actor.fallen:
 				actor.crouching = not actor.crouching
@@ -464,7 +501,6 @@ func _held_item_changed(item: Dictionary) -> void:
 	actor._equip(CHARACTER.Weapon.PISTOL)
 	if actor.rod_in_hand:
 		fishing._set_rod(int(item.level) - 1)
-		shore_rod_picker.select(int(item.level) - 1)
 	_update_ammo()
 
 
@@ -533,9 +569,7 @@ func _switch_room(to_town: bool) -> void:
 	held_fire.clear()
 	fire_pending = false
 	rifle_burst_shots = 0
-	title_label.text = "Harbor Town" if to_town else "Soundings"
-	target_picker.visible = not to_town
-	money_label.visible = to_town
+	title_label.text = "Harbor Town" if to_town else "Woods"
 	_update_player_health()
 	for button in combat_buttons:
 		button.disabled = to_town
@@ -551,9 +585,18 @@ func _update_world_action() -> void:
 	crouch_button.disabled = actor.fallen or fishing.backpack.visible
 	crouch_button.button_pressed = actor.crouching
 	var needs_rod: bool = action == WorldAction.NONE and not actor.rod_in_hand
-	fishing_button.text = "Equip rod" if needs_rod else ("Cast  E / X" if action == WorldAction.NONE else "Use  E / X")
+	fishing_button.text = "Cast  E / X" if action == WorldAction.NONE else "Use  E / X"
+	fishing_button.visible = not needs_rod and (action == WorldAction.NONE or not shoot_button.visible)
 	fishing_button.disabled = actor.fallen or fishing.backpack.visible or needs_rod \
 		or (action == WorldAction.NONE and actor.reload_time >= 0.0)
+	shore_drag_button.visible = actor.rod_in_hand
+	shore_drag_button.disabled = actor.fallen or fishing.backpack.visible
+	var drag_index: int = fishing.backpack.held_item().get("drag_index", 1)
+	shore_drag_button.text = "Drag %d%%  G / LB" % LAKE_FISHING.FISH_FIGHT.DRAG_LIMITS[drag_index]
+	shore_actions.visible = not fishing.active and (fishing_button.visible or shore_drag_button.visible or shoot_button.visible)
+	if shore_actions.visible:
+		shore_actions.reset_size()
+		shore_actions.position.x = 938.0 - shore_actions.size.x
 	money_label.text = "$%d" % cash
 	if action == WorldAction.NONE:
 		return
@@ -585,7 +628,7 @@ func _select_target(index: int) -> void:
 		remove_child(animal)
 		animal.queue_free()
 	target = index as Target
-	target_picker.select(index)
+	target_picker.text = "Animal  ·  %s" % ANIMAL_NAMES[index]
 	animal = ANIMALS[target].new()
 	add_child(animal)
 	if target == Target.BEAR:
@@ -607,20 +650,19 @@ func _take_animal_damage(damage: int) -> void:
 
 
 func _update_player_health() -> void:
-	player_health_label.text = "Health %d%%" % player_health
-	player_health_label.visible = not in_town and target != Target.DEER
+	player_health_label.text = "Health  %d" % player_health
+	player_health_meter.value = player_health
 
 
 func _update_ammo() -> void:
-	shore_rod_picker.visible = actor.rod_in_hand and not fishing.active
-	ammo_button.visible = not actor.rod_in_hand
-	weapon_button.visible = not actor.rod_in_hand
-	var action := "Reloading…" if actor.reload_time >= 0.0 else "Reload R / LB"
-	ammo_button.text = "%d / %d   %s" % [actor.rounds_in_magazine, actor.magazine_capacity(), action]
+	var armed: bool = not in_town and not actor.fallen and not actor.rod_in_hand \
+		and (actor.pistol_available or actor.equipped == CHARACTER.Weapon.RIFLE)
+	ammo_button.visible = armed
+	weapon_button.visible = armed
+	shoot_button.visible = armed
+	var action := "Reloading" if actor.reload_time >= 0.0 else "R / LB"
+	ammo_button.text = "%d/%d  %s" % [actor.rounds_in_magazine, actor.magazine_capacity(), action]
 	var weapon_name := "G3" if actor.equipped == CHARACTER.Weapon.RIFLE else "Pistol"
-	if actor.equipped == CHARACTER.Weapon.PISTOL and not actor.pistol_available:
-		weapon_name = "Unarmed"
-		ammo_button.text = "Empty hands" if actor.held_prop.texture == null else "Carrying item"
 	weapon_button.text = "%s   Q / RB" % weapon_name
 
 
@@ -683,84 +725,100 @@ func _update_skill_status() -> void:
 func _make_controls() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
-	var bar := PanelContainer.new()
-	bar.position = Vector2(22, 19)
-	bar.custom_minimum_size.x = 916
 	var panel := StyleBoxFlat.new()
-	panel.bg_color = Color("#092034ed")
-	panel.border_color = Color("#ad8250")
+	panel.bg_color = Color("#091b2beF")
+	panel.border_color = Color("#8f754a")
 	panel.set_border_width_all(1)
 	panel.content_margin_left = 14
 	panel.content_margin_right = 14
-	panel.content_margin_top = 8
-	panel.content_margin_bottom = 8
+	panel.content_margin_top = 7
+	panel.content_margin_bottom = 7
+
+	var bar := PanelContainer.new()
+	bar.position = Vector2(22, 18)
+	bar.custom_minimum_size = Vector2(916, 54)
 	bar.add_theme_stylebox_override("panel", panel)
 	layer.add_child(bar)
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
+	row.add_theme_constant_override("separation", 18)
 	bar.add_child(row)
+
+	var place := VBoxContainer.new()
+	place.custom_minimum_size.x = 142
+	place.add_theme_constant_override("separation", 0)
+	row.add_child(place)
 	title_label = Label.new()
-	title_label.text = "Soundings"
-	title_label.add_theme_color_override("font_color", Color("#ffd698"))
-	title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(title_label)
-	target_picker = OptionButton.new()
-	for i in ANIMAL_NAMES.size():
-		target_picker.add_item("%s · %d" % [ANIMAL_NAMES[i], i + 1], i)
-	target_picker.focus_mode = Control.FOCUS_NONE
-	target_picker.item_selected.connect(_select_target)
-	row.add_child(target_picker)
+	title_label.text = "Woods"
+	title_label.add_theme_font_size_override("font_size", 20)
+	title_label.add_theme_color_override("font_color", Color("#f3ddaf"))
+	place.add_child(title_label)
 	status = Label.new()
-	status.custom_minimum_size.x = 80
-	row.add_child(status)
-	skill_status = Label.new()
-	skill_status.custom_minimum_size.x = 109
-	row.add_child(skill_status)
-	_update_skill_status()
+	status.add_theme_font_size_override("font_size", 11)
+	status.add_theme_color_override("font_color", Color("#bdcbd1"))
+	place.add_child(status)
+
+	var health := VBoxContainer.new()
+	health.add_theme_constant_override("separation", 4)
+	row.add_child(health)
 	player_health_label = Label.new()
-	player_health_label.position = Vector2(35, 69)
-	player_health_label.add_theme_color_override("font_color", Color("#ffe3b9"))
-	player_health_label.add_theme_color_override("font_shadow_color", Color("#10141b"))
-	player_health_label.add_theme_constant_override("shadow_offset_x", 1)
-	player_health_label.add_theme_constant_override("shadow_offset_y", 2)
-	layer.add_child(player_health_label)
-	for option in [["Shoot  Space / RT", "fire"], ["Fish  E / X", "cast"], ["Fall  F / B", "fall"], ["Reset  Bksp / Y", "reset"]]:
-		var button := Button.new()
-		button.text = option[0]
-		button.focus_mode = Control.FOCUS_NONE
-		if option[1] == "fire":
-			button.button_down.connect(_set_fire_input.bind("button", true))
-			button.button_up.connect(_set_fire_input.bind("button", false))
-		else:
-			button.pressed.connect(_command.bind(option[1]))
-		if option[1] == "cast":
-			fishing_button = button
-		else:
-			combat_buttons.append(button)
-		row.add_child(button)
-	weapon_button = Button.new()
-	weapon_button.position = Vector2(578, 65)
-	weapon_button.size = Vector2(138, 34)
-	weapon_button.focus_mode = Control.FOCUS_NONE
-	weapon_button.pressed.connect(_command.bind("switch_weapon"))
-	layer.add_child(weapon_button)
-	combat_buttons.append(weapon_button)
-	ammo_button = Button.new()
-	ammo_button.position = Vector2(724, 65)
-	ammo_button.size = Vector2(214, 34)
-	ammo_button.focus_mode = Control.FOCUS_NONE
-	ammo_button.pressed.connect(_command.bind("reload"))
-	layer.add_child(ammo_button)
-	combat_buttons.append(ammo_button)
-	shore_rod_picker = OptionButton.new()
-	shore_rod_picker.position = Vector2(746, 65)
-	shore_rod_picker.size = Vector2(192, 34)
-	shore_rod_picker.focus_mode = Control.FOCUS_NONE
-	for level in 3:
-		shore_rod_picker.add_item("Casting Rod · Lv. %d" % (level + 1))
-	shore_rod_picker.item_selected.connect(fishing._set_rod)
-	shore_rod_picker.hide()
-	layer.add_child(shore_rod_picker)
+	player_health_label.add_theme_font_size_override("font_size", 13)
+	player_health_label.add_theme_color_override("font_color", Color("#e1ded3"))
+	health.add_child(player_health_label)
+	player_health_meter = ProgressBar.new()
+	player_health_meter.custom_minimum_size = Vector2(104, 8)
+	player_health_meter.show_percentage = false
+	var health_fill := StyleBoxFlat.new()
+	health_fill.bg_color = Color("#81a887")
+	var health_track := StyleBoxFlat.new()
+	health_track.bg_color = Color("#293e48")
+	player_health_meter.add_theme_stylebox_override("fill", health_fill)
+	player_health_meter.add_theme_stylebox_override("background", health_track)
+	health.add_child(player_health_meter)
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(spacer)
+	money_label = Label.new()
+	money_label.text = "$0"
+	money_label.add_theme_font_size_override("font_size", 20)
+	money_label.add_theme_color_override("font_color", Color("#f0c981"))
+	row.add_child(money_label)
+	backpack_button = _hud_button("Backpack  I / Back", _command.bind("backpack"), panel)
+	row.add_child(backpack_button)
+	demo_toggle = _hud_button("Demo", _command.bind("demo"), panel)
+	demo_toggle.add_theme_font_size_override("font_size", 12)
+	demo_toggle.tooltip_text = "Tab / Start"
+	demo_toggle.visible = demo_tools_enabled
+	row.add_child(demo_toggle)
+
+	shore_actions = PanelContainer.new()
+	shore_actions.position = Vector2(560, 459)
+	shore_actions.custom_minimum_size.y = 53
+	shore_actions.add_theme_stylebox_override("panel", panel)
+	layer.add_child(shore_actions)
+	var actions := HBoxContainer.new()
+	actions.alignment = BoxContainer.ALIGNMENT_END
+	actions.add_theme_constant_override("separation", 7)
+	shore_actions.add_child(actions)
+	shoot_button = _hud_button("Shoot  Space / RT", Callable(), panel)
+	shoot_button.button_down.connect(_set_fire_input.bind("button", true))
+	shoot_button.button_up.connect(_set_fire_input.bind("button", false))
+	ammo_button = _hud_button("", _command.bind("reload"), panel)
+	weapon_button = _hud_button("", _command.bind("switch_weapon"), panel)
+	fishing_button = _hud_button("Cast  E / X", _command.bind("cast"), panel)
+	shore_drag_button = _hud_button("", _command.bind("drag"), panel)
+	for button in [weapon_button, ammo_button, shoot_button, shore_drag_button, fishing_button]:
+		actions.add_child(button)
+	combat_buttons.assign([shoot_button, weapon_button, ammo_button])
+
+	crouch_button = _hud_button("Crouch  C / L3", _command.bind("crouch"), panel)
+	crouch_button.position = Vector2(22, 470)
+	crouch_button.toggle_mode = true
+	layer.add_child(crouch_button)
+	context_button = _hud_button("", _command.bind("cast"), panel)
+	context_button.hide()
+	layer.add_child(context_button)
 	fishing_notice = Label.new()
 	fishing_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	fishing_notice.add_theme_color_override("font_color", Color("#ffe3ba"))
@@ -768,41 +826,138 @@ func _make_controls() -> void:
 	fishing_notice.add_theme_constant_override("outline_size", 5)
 	fishing_notice.hide()
 	layer.add_child(fishing_notice)
-	money_label = Label.new()
-	money_label.position = Vector2(35, 74)
-	money_label.add_theme_color_override("font_color", Color("#ffda88"))
-	money_label.add_theme_color_override("font_shadow_color", Color("#10141b"))
-	money_label.add_theme_constant_override("shadow_offset_y", 2)
-	money_label.hide()
-	layer.add_child(money_label)
-	backpack_button = Button.new()
-	backpack_button.text = "Backpack  I"
-	backpack_button.position = Vector2(22, 475)
-	backpack_button.focus_mode = Control.FOCUS_NONE
-	backpack_button.pressed.connect(_command.bind("backpack"))
-	layer.add_child(backpack_button)
-	crouch_button = Button.new()
-	crouch_button.text = "Crouch  C / L3"
-	crouch_button.position = Vector2(132, 475)
-	crouch_button.focus_mode = Control.FOCUS_NONE
-	crouch_button.toggle_mode = true
-	crouch_button.pressed.connect(_command.bind("crouch"))
-	layer.add_child(crouch_button)
-	context_button = Button.new()
-	context_button.focus_mode = Control.FOCUS_NONE
-	context_button.pressed.connect(_command.bind("cast"))
-	var action_style := panel.duplicate() as StyleBoxFlat
-	action_style.content_margin_top = 5.0
-	action_style.content_margin_bottom = 5.0
-	context_button.add_theme_stylebox_override("normal", action_style)
-	var action_hover := action_style.duplicate() as StyleBoxFlat
-	action_hover.bg_color = Color("#20465c")
-	context_button.add_theme_stylebox_override("hover", action_hover)
-	for button in [backpack_button, crouch_button]:
-		button.add_theme_stylebox_override("normal", action_style)
-		button.add_theme_stylebox_override("hover", action_hover)
-	context_button.hide()
-	layer.add_child(context_button)
+	_make_demo_menu(layer, panel)
+
+
+func _hud_button(caption: String, action: Callable, panel: StyleBoxFlat) -> Button:
+	var button := Button.new()
+	button.text = caption
+	button.focus_mode = Control.FOCUS_NONE
+	button.add_theme_font_size_override("font_size", 14)
+	var normal := panel.duplicate() as StyleBoxFlat
+	normal.bg_color = Color("#112737")
+	normal.content_margin_left = 9
+	normal.content_margin_right = 9
+	normal.content_margin_top = 5
+	normal.content_margin_bottom = 5
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color("#244455")
+	button.add_theme_stylebox_override("normal", normal)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	button.add_theme_stylebox_override("disabled", normal)
+	if action.is_valid():
+		button.pressed.connect(action)
+	return button
+
+
+func _make_demo_menu(layer: CanvasLayer, panel: StyleBoxFlat) -> void:
+	demo_menu = PanelContainer.new()
+	demo_menu.position = Vector2(746, 77)
+	demo_menu.custom_minimum_size.x = 192
+	demo_menu.add_theme_stylebox_override("panel", panel)
+	layer.add_child(demo_menu)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 5)
+	demo_menu.add_child(column)
+	for caption in ["Animal", "Rod", "Fall", "Reset"]:
+		var button := _hud_button(caption, _click_demo_entry.bind(demo_entries.size()), panel)
+		button.add_theme_font_size_override("font_size", 12)
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		column.add_child(button)
+		demo_entries.append(button)
+	target_picker = demo_entries[0]
+	demo_rod_button = demo_entries[1]
+	skill_status = Label.new()
+	skill_status.add_theme_font_size_override("font_size", 11)
+	skill_status.add_theme_color_override("font_color", Color("#bdcbd1"))
+	column.add_child(skill_status)
+	var hint := Label.new()
+	hint.text = "D-pad / Arrows     X / E"
+	hint.add_theme_font_size_override("font_size", 11)
+	hint.add_theme_color_override("font_color", Color("#bdcbd1"))
+	column.add_child(hint)
+	_update_skill_status()
+	demo_menu.hide()
+
+
+func _toggle_demo() -> void:
+	if not demo_tools_enabled or fishing.active or fishing.backpack.visible:
+		return
+	demo_menu.visible = not demo_menu.visible
+	if demo_menu.visible:
+		actor.move_speed = 0.0
+		held_fire.clear()
+		fire_pending = false
+		_update_demo_menu()
+
+
+func _demo_rod() -> Dictionary:
+	var hand: Dictionary = fishing.backpack.held_item()
+	return hand if hand.get("gear") == STARTER_GEAR.ROD else fishing.backpack.gear_item(STARTER_GEAR.ROD)
+
+
+func _update_demo_menu() -> void:
+	target_picker.text = "Animal  ·  %s" % ANIMAL_NAMES[target]
+	target_picker.disabled = in_town
+	var item := _demo_rod()
+	demo_rod_button.text = "Rod  ·  Lv. %d" % item.level if not item.is_empty() else "Rod  ·  Out of reach"
+	demo_rod_button.disabled = item.is_empty()
+	demo_entries[2].disabled = in_town
+	for i in demo_entries.size():
+		demo_entries[i].add_theme_color_override("font_color", Color("#f0c981") if i == demo_index else Color("#ecedea"))
+
+
+func _move_demo_focus(direction: int) -> void:
+	for attempt in demo_entries.size():
+		demo_index = posmod(demo_index + direction, demo_entries.size())
+		if not demo_entries[demo_index].disabled:
+			break
+	_update_demo_menu()
+
+
+func _click_demo_entry(index: int) -> void:
+	demo_index = index
+	_use_demo_entry(1)
+
+
+func _use_demo_entry(direction: int) -> void:
+	if demo_entries[demo_index].disabled:
+		return
+	match demo_index:
+		0:
+			_select_target(posmod(target + direction, ANIMALS.size()))
+		1:
+			var item := _demo_rod()
+			var index := posmod(int(item.level) - 1 + direction, 3)
+			if actor.rod_in_hand:
+				fishing._set_rod(index)
+			else:
+				item.merge(STARTER_GEAR.casting_rod(index + 1), true)
+		2, 3:
+			demo_menu.hide()
+			_command("fall" if demo_index == 2 else "reset")
+	_update_demo_menu()
+
+
+func _poll_demo_pads() -> void:
+	for pad: int in Input.get_connected_joypads():
+		for button in [JOY_BUTTON_DPAD_UP, JOY_BUTTON_DPAD_DOWN, JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_X, JOY_BUTTON_B, JOY_BUTTON_START]:
+			var key := Vector2i(pad, button)
+			var down := Input.is_joy_button_pressed(pad, button)
+			var was_down: bool = pad_buttons.get(key, false)
+			pad_buttons[key] = down
+			if not down or was_down:
+				continue
+			match button:
+				JOY_BUTTON_DPAD_UP: _move_demo_focus(-1)
+				JOY_BUTTON_DPAD_DOWN: _move_demo_focus(1)
+				JOY_BUTTON_DPAD_LEFT: _use_demo_entry(-1)
+				JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_X: _use_demo_entry(1)
+				JOY_BUTTON_B, JOY_BUTTON_START: _toggle_demo()
+			if not demo_menu.visible:
+				return
+
 
 
 func _draw() -> void:
@@ -1054,7 +1209,9 @@ func _self_test() -> void:
 		push_error(fishing_error)
 		get_tree().quit(1)
 		return
-	var world_error := _check_town_wildlife()
+	var world_error := _check_demo_hud()
+	if world_error.is_empty():
+		world_error = _check_town_wildlife()
 	if world_error.is_empty():
 		world_error = _check_gear_inventory()
 	if world_error.is_empty():
@@ -1065,6 +1222,23 @@ func _self_test() -> void:
 		return
 	print("Character test passed: lake fishing, item drops, town, wildlife, weapons and player gaits.")
 	get_tree().quit()
+
+
+func _check_demo_hud() -> String:
+	if demo_menu.visible or not money_label.visible:
+		return "The money display must be visible while the demo menu starts closed."
+	var previous_animal := target
+	var previous_rod := int(_demo_rod().level)
+	_command("demo")
+	_click_demo_entry(0)
+	if not demo_menu.visible or target != posmod(previous_animal + 1, ANIMALS.size()):
+		return "Demo animal selection must switch the target without closing the menu."
+	_move_demo_focus(1)
+	_use_demo_entry(1)
+	if int(_demo_rod().level) != posmod(previous_rod, 3) + 1:
+		return "The demo menu must expose rod level cycling to keyboard and pad navigation."
+	_command("demo")
+	return ""
 
 
 func _check_town_wildlife() -> String:
@@ -1363,6 +1537,11 @@ func _check_lake_fishing() -> String:
 		return "A packed rod must be equipped before casting."
 	if not fishing.backpack.equip_gear(STARTER_GEAR.ROD):
 		return "The casting rod could not be equipped from the grid."
+	_command("drag")
+	if fishing.backpack.held_item().drag_index != 2 or not shore_drag_button.text.contains("80%"):
+		return "The drag must be adjustable before casting and kept with the rod."
+	_command("drag")
+	_command("drag")
 	var gear_count: int = fishing.backpack.items.size()
 	for position: float in [CHARACTER.START_X, 664.0, CHARACTER.STAGE_RIGHT - 15.0]:
 		actor.anchor_x = position
@@ -1403,14 +1582,14 @@ func _check_lake_fishing() -> String:
 				or not (small.kg < medium.kg and medium.kg < trophy.kg) \
 				or not (small.price < medium.price and medium.price < trophy.price):
 			return "Every species needs three distinct sizes, weights and prices."
-		if small.cells != 1 or medium.cells != 2 or trophy.cells != 3 \
-				or not (medium.price > small.price * 2.0 and medium.price < small.price * 2.3) \
-				or not (trophy.price > medium.price * 1.5 and trophy.price < small.price * 3.7):
-			return "Fish size must set capacity with a modest rarity premium per cell."
+		if small.cells != species.inventory_shape.size() or medium.cells != small.cells or trophy.cells != small.cells \
+				or small.inventory_shape != trophy.inventory_shape or small.icon_region != trophy.icon_region \
+				or not (small.icon_scale < medium.icon_scale and medium.icon_scale < trophy.icon_scale):
+			return "The footprint must stay fixed by species while the natural silhouette grows by size."
 		fishing.backpack.open_catch(small)
 		fishing.backpack.rotate()
-		if fishing.backpack.footprint() != Vector2i.ONE or not fishing.backpack.can_place():
-			return "Small fish must fit in one cell in either orientation."
+		if fishing.backpack.footprint() != Vector2i(1, small.cells) or not fishing.backpack.can_place():
+			return "Rotating a fish must preserve its species footprint."
 		fishing.backpack.close()
 		fishing._set_rod(level - 1)
 		if actor.rod.to_local(actor.rod.reel_grip(0.0)).y <= 0.0:
@@ -1427,8 +1606,8 @@ func _check_lake_fishing() -> String:
 		return "Trophy fish must have the rarest size roll."
 	fishing.rng.seed = 423
 	for outcome in ["miss", "snap", "slack", "keep", "release", "drop"]:
-		var medium_catch: bool = outcome in ["keep", "drop"]
-		fishing._set_rod(int(medium_catch))
+		var trophy_catch: bool = outcome == "keep"
+		fishing._set_rod(2 if trophy_catch else (1 if outcome == "drop" else 0))
 		_enter_fishing()
 		if actor.cast_time < 0.0 or fishing.phase != LAKE_FISHING.Phase.CASTING:
 			return "The lake action did not start the casting animation."
@@ -1440,7 +1619,7 @@ func _check_lake_fishing() -> String:
 				break
 		if fishing.phase != LAKE_FISHING.Phase.BITE:
 			return "A cast with the first rod did not reach a perch bite."
-		fishing.fish = LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .7 if medium_catch else .2)
+		fishing.fish = LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .97 if trophy_catch else (.7 if outcome == "drop" else .2))
 		if outcome == "miss":
 			for tick in ceili(1.2 * ticks):
 				_advance_fishing(dt)
@@ -1457,7 +1636,7 @@ func _check_lake_fishing() -> String:
 			return "The fish appeared while still being reeled underwater."
 		if fishing.wake_ripples.is_empty():
 			return "Reeling did not produce ripples on the surface."
-		if fishing.line_end != fishing.perch.surface(LAKE_FISHING.LAND_SURFACE_Y):
+		if fishing.line_end != fishing.fight.surface(LAKE_FISHING.LAND_SURFACE_Y):
 			return "The reeled line must end at the surface contact."
 		if outcome == "slack":
 			var previous_ripple: Vector2 = fishing.last_ripple
@@ -1505,7 +1684,7 @@ func _check_lake_fishing() -> String:
 			if fishing.phase != LAKE_FISHING.Phase.READY or not fishing.prompt.text.contains("snapped"):
 				return "The line did not snap after 1.5 seconds at maximum tension."
 			continue
-		for tick in 14 * ticks:
+		for tick in 28 * ticks:
 			if fishing.phase == LAKE_FISHING.Phase.REELING:
 				if fishing.tension >= 76.0:
 					fishing.set_action_input("test", false)
@@ -1532,18 +1711,20 @@ func _check_lake_fishing() -> String:
 			fishing.set_action_input("test", true)
 			fishing.set_action_input("test", false)
 			var backpack: Panel = fishing.backpack
-			if not backpack.visible or backpack.footprint() != Vector2i(2, 1) or backpack.items.size() != gear_count:
-				return "Keeping a fish must open a two-cell preview before placing it."
-			backpack.move_cursor(Vector2i(4, 0))
+			if not backpack.visible or backpack.footprint() != Vector2i.ONE or backpack.items.size() != gear_count \
+					or backpack.pending.level != 3 or not backpack.can_place():
+				return "A trophy perch must open a visible one-cell preview in an available spot."
+			backpack.move_cursor(Vector2i(4, 2))
 			backpack.confirm()
 			if backpack.can_place() or backpack.items.size() != gear_count:
-				return "An out-of-bounds preview must stay unplaced."
+				return "A preview on the packed pistol must stay unplaced."
+			backpack.move_cursor(Vector2i(0, -2))
 			var rotate_key := InputEventKey.new()
 			rotate_key.physical_keycode = KEY_R
 			rotate_key.pressed = true
 			_unhandled_input(rotate_key)
-			if backpack.footprint() != Vector2i(1, 2) or not backpack.can_place():
-				return "Rotating the perch must turn its footprint from 2×1 to 1×2."
+			if backpack.footprint() != Vector2i.ONE or not backpack.can_place():
+				return "Rotating the perch must keep its one-cell footprint."
 			var place_key := InputEventKey.new()
 			place_key.physical_keycode = KEY_E
 			place_key.pressed = true
@@ -1574,7 +1755,9 @@ func _check_lake_fishing() -> String:
 			if fishing.release_splash_age >= LAKE_FISHING.RELEASE_SPLASH_DURATION \
 					or fishing.release_splash_at.y != fishing.landing_point.y:
 				return "Releasing or dropping a fish must leave a splash at the water surface."
-	var difficulty_error := _check_perch_drag(dt, ticks)
+	var difficulty_error := _check_trophy_run(dt, ticks)
+	if difficulty_error.is_empty():
+		difficulty_error = _check_perch_drag(dt, ticks)
 	if difficulty_error.is_empty():
 		difficulty_error = _check_fishing_difficulty()
 	if not difficulty_error.is_empty():
@@ -1615,8 +1798,8 @@ func _check_empty_retrieval(dt: float, ticks: int) -> String:
 
 
 func _check_slack_line(dt: float, ticks: int) -> String:
-	fishing.perch.burst_left = 0.0
-	fishing.perch.pause_left = 12.0
+	fishing.fight.burst_left = 0.0
+	fishing.fight.pause_left = 12.0
 	for tick in ticks:
 		_advance_fishing(dt)
 		if fishing.tension == 0.0:
@@ -1645,10 +1828,31 @@ func _check_slack_line(dt: float, ticks: int) -> String:
 	return ""
 
 
+func _check_trophy_run(dt: float, ticks: int) -> String:
+	fishing._set_rod(0)
+	_enter_fishing()
+	actor.cast_time = -1.0
+	actor.fishing_stance = true
+	fishing.progress = .996
+	fishing.fish = LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .97)
+	fishing.drag_index = 2
+	fishing._set_phase(LAKE_FISHING.Phase.REELING)
+	var start_distance: float = fishing.fight.distance()
+	fishing.set_action_input("trophy-test", true)
+	for tick in ticks:
+		_advance_fishing(dt)
+	if fishing.phase != LAKE_FISHING.Phase.REELING or fishing.fight.distance() < start_distance + 12.0:
+		return "A trophy hooked beside the pier must take line before a basic rod can lift it."
+	if fishing.wake_ripples.is_empty() or fishing.last_ripple.distance_to(fishing.line_end) > LAKE_FISHING.RIPPLE_SPACING:
+		return "The fish's opening run must make the reel wake at the line's actual water contact."
+	fishing.leave()
+	return ""
+
+
 func _check_perch_drag(dt: float, ticks: int) -> String:
 	var medium := LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .70)
 	var trophy := LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .96)
-	var model := LAKE_FISHING.PERCH_FIGHT
+	var model := LAKE_FISHING.FISH_FIGHT
 	fishing._set_rod(2)
 	_enter_fishing()
 	actor.cast_time = -1.0
@@ -1658,32 +1862,32 @@ func _check_perch_drag(dt: float, ticks: int) -> String:
 		fishing.fish = medium
 		fishing.drag_index = index
 		fishing._set_phase(LAKE_FISHING.Phase.REELING)
-		fishing.perch.burst_left = 2.0
-		fishing.perch.run_direction = Vector2.DOWN
+		fishing.fight.burst_left = 2.0
+		fishing.fight.run_direction = Vector2.DOWN
 		for tick in ticks / 2:
 			_advance_fishing(dt)
 		var expected := minf(70.0, model.DRAG_LIMITS[index])
 		var payout := 92.0 * maxf(0.0, 70.0 - model.DRAG_LIMITS[index]) / 100.0
-		if not is_equal_approx(fishing.tension, expected) or not is_equal_approx(fishing.perch.payout_speed, payout):
+		if not is_equal_approx(fishing.tension, expected) or not is_equal_approx(fishing.fight.payout_speed, payout):
 			return "A Lv. 2 perch and Lv. 3 rod must pay out 30%, 10% or nothing at the three drag settings."
-		if (payout > 0.0) != (fishing.perch.at.y > model.CAST_OFFSHORE):
+		if (payout > 0.0) != (fishing.fight.at.y > model.CAST_OFFSHORE):
 			return "Only a fish that overcomes the drag should pull line off the reel."
 	fishing.set_action_input("drag-test", true)
 	_advance_fishing(dt)
 	fishing.set_action_input("drag-test", false)
 	if fishing.tension <= 70.0:
 		return "Reeling into a run must add load beyond the fish's own pull."
-	fishing.perch.burst_left = 0.0
-	fishing.perch.pause_left = 1.0
+	fishing.fight.burst_left = 0.0
+	fishing.fight.pause_left = 1.0
 	for tick in ticks / 3:
 		_advance_fishing(dt)
-	if fishing.tension >= 70.0 or fishing.perch.payout_speed > 0.0:
+	if fishing.tension >= 70.0 or fishing.fight.payout_speed > 0.0:
 		return "A resting fish must stop paying out line and let tension fall."
 	for edge in ["shore", "distance"]:
 		fishing.fish = trophy
 		fishing._set_phase(LAKE_FISHING.Phase.REELING)
-		fishing.perch.at = Vector2(LAKE_FISHING.OPEN_WATER_LEFT, 200.0) if edge == "shore" \
-			else fishing.perch.angler + Vector2(0.0, model.MAX_DISTANCE + 1.0)
+		fishing.fight.at = Vector2(LAKE_FISHING.OPEN_WATER_LEFT, 200.0) if edge == "shore" \
+			else fishing.fight.angler + Vector2(0.0, model.MAX_DISTANCE + 1.0)
 		_advance_fishing(dt)
 		if fishing.phase != LAKE_FISHING.Phase.WAITING or not fishing.prompt.text.contains("Fish escaped"):
 			return "Perch must escape at the shoreline and at the twenty-metre limit."

@@ -5,8 +5,7 @@ signal fishing_notice(message: String)
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
 const INVENTORY_ART := preload("res://assets/inventory-art.webp")
-const PERCH_INVENTORY := preload("res://assets/perch-inventory.webp")
-const PERCH_FIGHT := preload("res://perch_fight.gd")
+const FISH_FIGHT := preload("res://fish_fight.gd")
 const FISHING_BACKPACK := preload("res://fishing_backpack.gd")
 const STARTER_GEAR := preload("res://starter_gear.gd")
 const WATER_SPLASH := preload("res://water_splash.gd")
@@ -36,19 +35,19 @@ const RIPPLE_SPACING := 6.0
 const METER_BORDER := Color("#f1c674")
 const METER_ALERT := Color("#ff4848")
 const PERCH_SIZES := [
-	{"length": 20.0, "kg": .24, "value_per_cell": 14, "run_force": 28.0, "run_speed": 56.0, "run_seconds": .54, "icon_region": Rect2(2, 2, 84, 55)},
-	{"length": 29.0, "kg": .66, "value_per_cell": 15, "run_force": 70.0, "run_speed": 92.0, "run_seconds": .90, "icon_region": Rect2(2, 63, 184, 67)},
-	{"length": 38.0, "kg": 1.45, "value_per_cell": 17, "run_force": 95.0, "run_speed": 140.0, "run_seconds": 1.28, "icon_region": Rect2(2, 136, 284, 70)},
+	{"length": 20.0, "kg": .24, "run_force": 28.0, "run_speed": 56.0, "run_seconds": .54},
+	{"length": 29.0, "kg": .66, "run_force": 70.0, "run_speed": 92.0, "run_seconds": .90},
+	{"length": 38.0, "kg": 1.45, "run_force": 95.0, "run_speed": 140.0, "run_seconds": 1.28},
 ]
 const FISH := [
-	{"label": "Lake Perch", "preferred_rod": 1, "chance": 55.0, "fight": .12, "length": 28.0, "kg": .65, "value_per_cell": 14, "region": Rect2(55, 210, 530, 290), "size_tuning": PERCH_SIZES},
-	{"label": "Lake Trout", "preferred_rod": 2, "chance": 30.0, "fight": .32, "length": 39.0, "kg": 1.45, "value_per_cell": 24, "region": Rect2(697, 237, 644, 251), "icon_region": Rect2(234, 154, 106, 59)},
-	{"label": "Northern Pike", "preferred_rod": 3, "chance": 15.0, "fight": .57, "length": 51.0, "kg": 3.90, "value_per_cell": 38, "region": Rect2(1420, 256, 719, 228), "icon_region": Rect2(234, 218, 106, 52)},
+	{"label": "Lake Perch", "preferred_rod": 1, "chance": 55.0, "fight": .12, "length": 28.0, "kg": .65, "value_per_cell": 14, "inventory_shape": [Vector2i.ZERO], "region": Rect2(55, 210, 530, 290), "icon_region": Rect2(234, 78, 106, 71), "size_tuning": PERCH_SIZES},
+	{"label": "Lake Trout", "preferred_rod": 2, "chance": 30.0, "fight": .32, "length": 39.0, "kg": 1.45, "value_per_cell": 24, "inventory_shape": [Vector2i.ZERO, Vector2i.RIGHT], "region": Rect2(697, 237, 644, 251), "icon_region": Rect2(234, 154, 106, 59)},
+	{"label": "Northern Pike", "preferred_rod": 3, "chance": 15.0, "fight": .57, "length": 51.0, "kg": 3.90, "value_per_cell": 38, "inventory_shape": [Vector2i.ZERO, Vector2i.RIGHT, Vector2i(2, 0)], "region": Rect2(1420, 256, 719, 228), "icon_region": Rect2(234, 218, 106, 52)},
 ]
 const SIZES := [
-	{"label": "Small", "level": 1, "chance": .58, "length_scale": .78, "weight_scale": .54, "rarity_bonus": 1.0},
-	{"label": "Medium", "level": 2, "chance": .34, "length_scale": 1.0, "weight_scale": 1.0, "rarity_bonus": 1.10},
-	{"label": "Trophy", "level": 3, "chance": .08, "length_scale": 1.28, "weight_scale": 1.95, "rarity_bonus": 1.20},
+	{"label": "Small", "level": 1, "chance": .58, "length_scale": .78, "weight_scale": .54, "rarity_bonus": 1.0, "icon_scale": .68},
+	{"label": "Medium", "level": 2, "chance": .34, "length_scale": 1.0, "weight_scale": 1.0, "rarity_bonus": 1.25, "icon_scale": .84},
+	{"label": "Trophy", "level": 3, "chance": .08, "length_scale": 1.28, "weight_scale": 1.95, "rarity_bonus": 1.65, "icon_scale": 1.0},
 ]
 
 enum Phase { READY, CASTING, WAITING, BITE, SETTING, REELING, LANDING, CAUGHT, RELEASING, RETRIEVING }
@@ -73,7 +72,7 @@ var slack_time := 0.0
 var pulling := false
 var cast_direction := 1.0
 var cast_point := Vector2.ZERO
-var cast_offshore := PERCH_FIGHT.CAST_OFFSHORE
+var cast_offshore := FISH_FIGHT.CAST_OFFSHORE
 var landing_point := Vector2.ZERO
 var flight_origin := Vector2.ZERO
 var line_end := Vector2.ZERO
@@ -90,14 +89,13 @@ var swing_speed := 0.0
 var previous_tip := Vector2.ZERO
 var previous_tip_speed := Vector2.ZERO
 var release_origin := Vector2.ZERO
-var perch := PERCH_FIGHT.new()
+var fight := FISH_FIGHT.new()
 var drag_index := 1
 
 var ui: CanvasLayer
 var action_button: Button
 var secondary_button: Button
-var rod_picker: OptionButton
-var backpack_button: Button
+var rod_label: Label
 var prompt: Label
 var tension_meter: ProgressBar
 var reel_meter: ProgressBar
@@ -126,7 +124,6 @@ func enter(angler: Node2D, shore_has_water: bool) -> bool:
 	actor.move_speed = 0.0
 	level = int(backpack.held_item().get("level", 1))
 	drag_index = int(backpack.held_item().get("drag_index", 1))
-	rod_picker.select(level - 1)
 	actor.rod.set_level(level)
 	release_splash_age = RELEASE_SPLASH_DURATION
 	_reset_line()
@@ -251,12 +248,17 @@ static func size_catch(species: Dictionary, sample: float) -> Dictionary:
 	catch_data.length_scale = size.length_scale
 	catch_data.length = species.length * size.length_scale
 	catch_data.kg = snappedf(species.kg * size.weight_scale, .01)
-	catch_data.cells = size.level
+	catch_data.cells = species.inventory_shape.size()
+	catch_data.icon_scale = size.icon_scale
 	catch_data.price = roundi(species.value_per_cell * catch_data.cells * size.rarity_bonus)
 	if species.has("size_tuning"):
 		catch_data.merge(species.size_tuning[size.level - 1], true)
-		catch_data.price = catch_data.cells * catch_data.value_per_cell
-		catch_data.icon_texture = PERCH_INVENTORY
+	else:
+		var run: Dictionary = PERCH_SIZES[size.level - 1]
+		var species_grade: int = species.preferred_rod - 1
+		catch_data.run_force = run.run_force + 8.0 * species_grade
+		catch_data.run_speed = run.run_speed + 9.0 * species_grade
+		catch_data.run_seconds = run.run_seconds + .12 * species_grade
 	return catch_data
 
 
@@ -275,7 +277,7 @@ func _wait_for_bite(delay: Vector2, message := "") -> void:
 func _wait_on_water(delta: float) -> void:
 	pulling = not held.is_empty() or pulse > 0.0 or retrieve_automatically
 	if pulling:
-		var route_scale := maxf(1.0, Vector2(cast_point.x - landing_point.x, cast_offshore - PERCH_FIGHT.LAND_OFFSHORE).length() / 235.0)
+		var route_scale := maxf(1.0, Vector2(cast_point.x - landing_point.x, cast_offshore - FISH_FIGHT.LAND_OFFSHORE).length() / 235.0)
 		progress = minf(progress + delta * EMPTY_REEL_SPEED / route_scale, 1.0)
 	_update_line_contact()
 	if progress >= 1.0:
@@ -369,10 +371,10 @@ func _reel(delta: float) -> void:
 	var was_overloaded := tension >= 100.0
 	var was_slack := tension == 0.0
 	if fish.has("run_force"):
-		perch.advance_burst(delta, fish.run_seconds, cast_direction, rng)
-		if perch.burst_left > 0.0:
-			var limit: float = PERCH_FIGHT.DRAG_LIMITS[drag_index]
-			var force := _perch_force()
+		fight.advance_burst(delta, fish.run_seconds, cast_direction, rng)
+		if fight.burst_left > 0.0:
+			var limit: float = FISH_FIGHT.DRAG_LIMITS[drag_index]
+			var force := _fish_force()
 			var target := minf(limit, force)
 			var previous := tension
 			tension = move_toward(tension, target, delta * (160.0 if tension < target else 45.0))
@@ -403,17 +405,20 @@ func _reel(delta: float) -> void:
 	if pulling and tension < 100.0:
 		pull_speed = (.34 - resistance * .15) * (1.0 - shortage * .24) * (1.0 + advantage * .22)
 	if fish.has("run_force"):
-		var limit: float = PERCH_FIGHT.DRAG_LIMITS[drag_index]
-		perch.payout_speed = _perch_payout(limit) if perch.burst_left > 0.0 and tension >= limit else 0.0
-		progress = perch.move(delta, pull_speed)
-		line_end = perch.surface(LAND_SURFACE_Y)
-		if perch.reaches_shore(OPEN_WATER_LEFT, actor.STAGE_RIGHT):
+		var limit := drag_limit()
+		var running := fight.burst_left > 0.0
+		fight.payout_speed = _payout_speed(limit) if running and tension >= limit else 0.0
+		if fight.opening_run or (running and fish.level == 3 and shortage > 0 and _fish_force() > limit):
+			pull_speed = 0.0
+		progress = fight.move(delta, pull_speed)
+		line_end = fight.surface(LAND_SURFACE_Y)
+		if fight.reaches_shore(OPEN_WATER_LEFT, actor.STAGE_RIGHT):
 			_fish_escaped("Fish escaped · Reached shore")
 			return
-		if perch.distance() >= PERCH_FIGHT.MAX_DISTANCE:
+		if fight.distance() >= FISH_FIGHT.MAX_DISTANCE:
 			_fish_escaped("Fish escaped · 20 m")
 			return
-		_record_wake(pulling or perch.payout_speed > 0.0)
+		_record_wake(pulling or running, running)
 	else:
 		progress = minf(progress + delta * pull_speed, 1.0)
 		_update_line_contact()
@@ -434,27 +439,29 @@ func _update_line_contact() -> void:
 	_record_wake(pulling)
 
 
-func _record_wake(moving: bool) -> void:
-	if moving and (last_ripple == Vector2.INF or last_ripple.distance_to(line_end) >= RIPPLE_SPACING):
+func _record_wake(moving: bool, splash_in_place := false) -> void:
+	var splash_due: bool = splash_in_place and (wake_ripples.is_empty() or wake_ripples.back().z >= .22)
+	if moving and (splash_due or last_ripple == Vector2.INF or last_ripple.distance_to(line_end) >= RIPPLE_SPACING):
 		wake_ripples.append(Vector3(line_end.x, line_end.y, 0.0))
 		last_ripple = line_end
 
 
-func _perch_force() -> float:
+func _fish_force() -> float:
 	return fish.run_force + (3 - level) * 9.0
 
 
-func _perch_payout(limit: float) -> float:
-	return fish.run_speed * maxf(0.0, _perch_force() - limit) / 100.0
+func _payout_speed(limit: float) -> float:
+	var opening_scale := 1.4 if fight.opening_run else 1.0
+	return fish.run_speed * opening_scale * maxf(0.0, _fish_force() - limit) / 100.0
 
 
 func _fish_escaped(message: String) -> void:
 	if fish.has("run_force"):
-		perch.at = perch.angler + (perch.at - perch.angler).limit_length(PERCH_FIGHT.MAX_DISTANCE - 2.0)
-		perch.at.x = clampf(perch.at.x, OPEN_WATER_LEFT + 2.0, actor.STAGE_RIGHT - 2.0)
-		perch.at.y = maxf(perch.at.y, 2.0)
-		cast_point = perch.surface(LAND_SURFACE_Y)
-		cast_offshore = perch.at.y
+		fight.at = fight.angler + (fight.at - fight.angler).limit_length(FISH_FIGHT.MAX_DISTANCE - 2.0)
+		fight.at.x = clampf(fight.at.x, OPEN_WATER_LEFT + 2.0, actor.STAGE_RIGHT - 2.0)
+		fight.at.y = maxf(fight.at.y, 2.0)
+		cast_point = fight.surface(LAND_SURFACE_Y)
+		cast_offshore = fight.at.y
 		line_end = cast_point
 		progress = 0.0
 	pulse = 0.0
@@ -496,14 +503,14 @@ func _set_phase(next: Phase) -> void:
 	phase = next
 	time = 0.0
 	if phase == Phase.REELING and fish.has("run_force"):
-		perch.begin(actor.anchor_x, Vector2(cast_point.x, cast_offshore), landing_point.x, progress, rng)
+		fight.begin(actor.anchor_x, Vector2(cast_point.x, cast_offshore), landing_point.x, progress, fish.level == 3, rng)
 	_refresh_ui()
 
 
 func _reset_line(message := "") -> void:
 	fish = {}
 	progress = 0.0
-	cast_offshore = PERCH_FIGHT.CAST_OFFSHORE
+	cast_offshore = FISH_FIGHT.CAST_OFFSHORE
 	tension = 12.0
 	overload_time = 0.0
 	slack_time = 0.0
@@ -572,8 +579,8 @@ func _draw_wake() -> void:
 			var crest := center + Vector2(cos(angle) * spread, sin(angle) * spread * .28)
 			var shimmer := .65 + .35 * sin(elapsed * 14.0 + phase_offset + bead)
 			draw_rect(Rect2(crest.round(), Vector2(2 + bead % 2, 1)), Color(.85, 1.0, .97, opacity * shimmer))
-	if (phase in [Phase.WAITING, Phase.REELING] and pulling) \
-			or (phase == Phase.REELING and fish.has("run_force") and perch.payout_speed > 0.0):
+	var running := phase == Phase.REELING and fight.burst_left > 0.0
+	if (phase in [Phase.WAITING, Phase.REELING] and pulling) or running:
 		var wake_center := line_end
 		var edge := Vector2(15.0 + tension * .09, 4.7)
 		draw_set_transform(wake_center, 0.0, Vector2(1.0, .31))
@@ -582,9 +589,10 @@ func _draw_wake() -> void:
 		_draw_wave_crest(wake_center, edge, Vector2(.2, 2.91), elapsed * 17.0, Color("#c7f6eddb"), 1.65)
 		_draw_wave_crest(wake_center, edge * .73, Vector2(3.46, 6.05), elapsed * 20.0, Color("#5ab7c5b0"), 1.1)
 		_draw_wave_crest(wake_center, edge * 1.17, Vector2(.46, 2.34), elapsed * 12.0, Color("#84cfdb8c"), 1.1)
+		var spray_direction := -cast_direction if running else cast_direction
 		for drop in 5:
 			var arc := fposmod(elapsed * (1.9 + drop * .26) + drop * .31, 1.0)
-			var offset := Vector2(cast_direction * (3.0 + arc * (15.0 + drop * 3.0)), sin(arc * PI) * (-5.0 - drop * 1.9))
+			var offset := Vector2(spray_direction * (3.0 + arc * (15.0 + drop * 3.0)), sin(arc * PI) * (-5.0 - drop * 1.9))
 			draw_rect(Rect2((wake_center + offset).round(), Vector2(2, 2 if drop < 2 else 1)), Color(.77, .95, .96, sin(arc * PI) * .86))
 
 
@@ -617,22 +625,15 @@ func _draw_fish() -> void:
 func _make_ui() -> void:
 	ui = CanvasLayer.new()
 	add_child(ui)
-	var header := _panel_row(Vector2(22, 459), Vector2(416, 53))
-	rod_picker = OptionButton.new()
-	rod_picker.focus_mode = Control.FOCUS_NONE
-	for i in 3:
-		rod_picker.add_item("Casting Rod · Lv. %d" % (i + 1))
-	rod_picker.item_selected.connect(_set_rod)
-	header.add_child(rod_picker)
+	var header := _panel_row(Vector2(22, 459), Vector2(180, 53))
+	rod_label = Label.new()
+	header.add_child(rod_label)
 	prompt = Label.new()
-	prompt.position = Vector2(204, 72)
+	prompt.position = Vector2(204, 84)
 	prompt.add_theme_color_override("font_color", Color("#ffe3b9"))
 	prompt.add_theme_color_override("font_shadow_color", Color("#10141b"))
 	prompt.add_theme_constant_override("shadow_offset_y", 2)
 	ui.add_child(prompt)
-	backpack_button = _button("Backpack  I", toggle_bag)
-	header.add_child(backpack_button)
-	header.add_child(_button("Finish  Esc / Y", stop_fishing))
 	var actions := _panel_row(Vector2(623, 459), Vector2(315, 53))
 	action_button = Button.new()
 	action_button.focus_mode = Control.FOCUS_NONE
@@ -732,32 +733,37 @@ func _set_rod(index: int) -> void:
 		return
 	level = index + 1
 	item.merge(STARTER_GEAR.casting_rod(level), true)
-	rod_picker.select(index)
 	actor.rod.set_level(level)
 
 
 func cycle_drag() -> void:
-	if phase != Phase.REELING or not fish.has("run_force"):
-		return
-	drag_index = (drag_index + 1) % PERCH_FIGHT.DRAG_LIMITS.size()
 	var item: Dictionary = backpack.held_item()
+	if item.get("gear") != STARTER_GEAR.ROD or (active and phase not in [Phase.WAITING, Phase.BITE, Phase.REELING]):
+		return
+	drag_index = int(item.get("drag_index", 1))
+	drag_index = (drag_index + 1) % FISH_FIGHT.DRAG_LIMITS.size()
 	item.drag_index = drag_index
 	_update_drag_controls()
 
 
+func drag_limit() -> float:
+	return FISH_FIGHT.DRAG_LIMITS[drag_index]
+
+
 func _update_drag_controls() -> void:
-	drag_button.text = "Drag %d%%   G / LB" % PERCH_FIGHT.DRAG_LIMITS[drag_index]
-	distance_label.text = "%d%% · %.1f/20 m" % [roundi(tension), perch.distance() / PERCH_FIGHT.METRE]
+	drag_button.text = "Drag %d%%  G / LB" % drag_limit()
+	distance_label.text = "%d%% · %.1f/20 m" % [roundi(tension), fight.distance() / FISH_FIGHT.METRE]
 
 
 func _refresh_ui() -> void:
-	rod_picker.disabled = phase != Phase.READY
-	backpack_button.disabled = phase != Phase.CAUGHT
+	rod_label.text = "Casting Rod · Lv. %d" % level
 	action_button.disabled = phase not in [Phase.WAITING, Phase.BITE, Phase.REELING, Phase.CAUGHT]
 	secondary_button.disabled = phase not in [Phase.WAITING, Phase.BITE, Phase.REELING, Phase.CAUGHT]
 	secondary_button.text = "Release  F / B" if phase == Phase.CAUGHT else ("Break Line  F / B" if phase == Phase.REELING else "Finish  F / B")
 	meter_panel.visible = phase == Phase.REELING
-	drag_row.visible = phase == Phase.REELING and fish.has("run_force")
+	drag_row.visible = phase in [Phase.WAITING, Phase.BITE, Phase.REELING]
+	distance_label.visible = phase == Phase.REELING
+	_update_drag_controls()
 	match phase:
 		Phase.READY: _set_labels("Cast  E / X", "")
 		Phase.CASTING: _set_labels("Casting…", "")
@@ -781,10 +787,10 @@ func _reel_hint() -> String:
 		return "Line under strain · Release to ease tension!"
 	if slack_time >= SLACK_WARNING_DELAY:
 		return "Line slack · Reel in before the fish escapes!"
-	if fish.has("run_force") and perch.burst_left > 0.0:
-		if perch.payout_speed > 0.0:
-			return "Perch running · Drag paying out line"
-		return "Perch pulling · Drag holding"
+	if fish.has("run_force") and fight.burst_left > 0.0:
+		if fight.payout_speed > 0.0:
+			return "Fish running"
+		return "Fish pulling"
 	return "Fish Lv. %d · Reel in short bursts" % fish.level if fish.level > level else "Hold to reel · Release to ease tension"
 
 

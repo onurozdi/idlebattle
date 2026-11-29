@@ -14,26 +14,31 @@ var burst_left := 0.0
 var pause_left := 0.0
 var run_direction := Vector2.ZERO
 var payout_speed := 0.0
+var opening_run := false
 
 
-func begin(origin_x: float, cast: Vector2, landing_x: float, progress: float, random: RandomNumberGenerator) -> void:
+func begin(origin_x: float, cast: Vector2, landing_x: float, progress: float, trophy: bool, random: RandomNumberGenerator) -> void:
 	angler = Vector2(origin_x, 0.0)
 	landing = Vector2(landing_x, LAND_OFFSHORE)
 	route_length = maxf(cast.distance_to(landing), 1.0)
 	at = cast.lerp(landing, progress)
 	burst_left = 0.0
-	pause_left = random.randf_range(.90, 1.30)
+	opening_run = trophy
+	pause_left = 0.0 if opening_run else random.randf_range(.90, 1.30)
 	payout_speed = 0.0
 
 
 func advance_burst(delta: float, burst_seconds: float, direction: float, random: RandomNumberGenerator) -> void:
 	if burst_left > 0.0:
 		burst_left = maxf(0.0, burst_left - delta)
+		if burst_left == 0.0:
+			opening_run = false
 		return
 	pause_left -= delta
 	if pause_left > 0.0:
 		return
-	burst_left = burst_seconds * random.randf_range(.86, 1.18)
+	var duration_scale := 1.48 if opening_run else 1.0
+	burst_left = burst_seconds * random.randf_range(.86, 1.18) * duration_scale
 	pause_left = random.randf_range(.8, 1.65)
 	var lateral := random.randf_range(.72, .98) if random.randf() < .33 else random.randf_range(.12, .38)
 	run_direction = Vector2(direction * lateral, sqrt(1.0 - lateral * lateral))

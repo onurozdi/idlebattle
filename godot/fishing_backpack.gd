@@ -39,7 +39,7 @@ func _ready() -> void:
 	title.text = "Backpack"
 	title.add_theme_color_override("font_color", Color("#ffd698"))
 	_button("Close", Vector2(323, 12), 65, close)
-	stow_button = _button("Stow  G", Vector2(230, 12), 87, stow_held)
+	stow_button = _button("Stow  G / Y", Vector2(220, 12), 97, stow_held)
 	held_label = _label(Vector2(20, 32))
 	held_label.add_theme_color_override("font_color", Color("#e9c27e"))
 	summary = _label(Vector2(20, 53))
@@ -60,8 +60,12 @@ func open_catch(fish: Dictionary, from_ground := false) -> void:
 	pending = fish
 	moving_index = -1
 	pending_ground = from_ground
-	cursor = Vector2i.ZERO
 	vertical = false
+	var space := _first_fit(fish, false)
+	if space == Vector2i(-1, -1):
+		space = _first_fit(fish, true)
+		vertical = space != Vector2i(-1, -1)
+	cursor = space if space != Vector2i(-1, -1) else Vector2i.ZERO
 	open()
 
 
@@ -124,7 +128,7 @@ func equip_gear(kind: String) -> bool:
 func _equip_at(cell: Vector2i) -> bool:
 	for index in items.size():
 		var entry := items[index]
-		if not _item_rect(entry).has_point(cell):
+		if not _entry_tiles(entry).has(cell):
 			continue
 		items.remove_at(index)
 		if not held_entry.is_empty() and not _store_entry(held_entry):
@@ -151,18 +155,23 @@ func stow_held() -> bool:
 
 
 func _store_entry(entry: Dictionary) -> bool:
-	var bounds := _item_rect(entry)
-	if _fits(bounds):
-		items.append(entry)
-		return true
+	var cell: Vector2i = entry.cell
+	if not _fits(entry.fish, cell, entry.vertical):
+		cell = _first_fit(entry.fish, entry.vertical)
+	if cell == Vector2i(-1, -1):
+		return false
+	entry.cell = cell
+	items.append(entry)
+	return true
+
+
+func _first_fit(item: Dictionary, rotated: bool) -> Vector2i:
 	for y in GRID_SIZE.y:
 		for x in GRID_SIZE.x:
 			var cell := Vector2i(x, y)
-			if _fits(Rect2i(cell, bounds.size)):
-				entry.cell = cell
-				items.append(entry)
-				return true
-	return false
+			if _fits(item, cell, rotated):
+				return cell
+	return Vector2i(-1, -1)
 
 
 func confirm() -> void:
@@ -197,14 +206,13 @@ func footprint() -> Vector2i:
 func can_place() -> bool:
 	if pending.is_empty():
 		return false
-	return _fits(Rect2i(cursor, footprint()), moving_index)
+	return _fits(pending, cursor, vertical, moving_index)
 
 
-func _fits(candidate: Rect2i, omit := -1) -> bool:
-	if not Rect2i(Vector2i.ZERO, GRID_SIZE).encloses(candidate):
-		return false
-	for index in items.size():
-		if index != omit and candidate.intersects(_item_rect(items[index])):
+func _fits(item: Dictionary, cell: Vector2i, rotated: bool, omit := -1) -> bool:
+	var used := _occupied(omit)
+	for tile in _tiles(item, cell, rotated):
+		if not Rect2i(Vector2i.ZERO, GRID_SIZE).has_point(tile) or used.has(tile):
 			return false
 	return true
 
@@ -212,7 +220,7 @@ func _fits(candidate: Rect2i, omit := -1) -> bool:
 func _pick_up(cell: Vector2i) -> void:
 	for index in items.size():
 		var entry := items[index]
-		if _item_rect(entry).has_point(cell):
+		if _entry_tiles(entry).has(cell):
 			pending = entry.fish
 			cursor = entry.cell
 			vertical = entry.vertical
@@ -265,7 +273,39 @@ func sell_fish() -> int:
 
 
 func _item_size(item: Dictionary, rotated: bool) -> Vector2i:
-	return Vector2i(1, item.cells) if rotated else Vector2i(item.cells, 1)
+	var extent := Vector2i.ZERO
+	for tile in _tiles(item, Vector2i.ZERO, rotated):
+		extent = extent.max(tile + Vector2i.ONE)
+	return extent
+
+
+func _tiles(item: Dictionary, origin: Vector2i, rotated: bool) -> Array[Vector2i]:
+	var shape: Array = item.get("inventory_shape", [])
+	var result: Array[Vector2i] = []
+	if shape.is_empty():
+		for i in int(item.get("cells", 1)):
+			result.append(origin + (Vector2i(0, i) if rotated else Vector2i(i, 0)))
+		return result
+	var bottom := 0
+	if rotated:
+		for tile: Vector2i in shape:
+			bottom = maxi(bottom, tile.y)
+	for tile: Vector2i in shape:
+		result.append(origin + (Vector2i(bottom - tile.y, tile.x) if rotated else tile))
+	return result
+
+
+func _entry_tiles(entry: Dictionary) -> Array[Vector2i]:
+	return _tiles(entry.fish, entry.cell, entry.vertical)
+
+
+func _occupied(omit: int) -> Dictionary:
+	var used := {}
+	for index in items.size():
+		if index != omit:
+			for tile in _entry_tiles(items[index]):
+				used[tile] = true
+	return used
 
 
 func _item_rect(entry: Dictionary) -> Rect2i:
@@ -337,15 +377,18 @@ func _gui_input(event: InputEvent) -> void:
 func _draw() -> void:
 	var candidate := Rect2i(cursor, footprint())
 	var fits := can_place()
+	var used := _occupied(moving_index)
+	var preview: Array[Vector2i] = []
+	if not pending.is_empty():
+		preview = _tiles(pending, cursor, vertical)
 	for y in GRID_SIZE.y:
 		for x in GRID_SIZE.x:
 			var at := Vector2i(x, y)
 			var tile := Rect2(GRID_ORIGIN + Vector2(at) * CELL, Vector2.ONE * CELL).grow(-1)
 			var color := Color("#102a40")
-			for index in items.size():
-				if index != moving_index and _item_rect(items[index]).has_point(at):
-					color = Color("#23516a")
-			if candidate.has_point(at):
+			if used.has(at):
+				color = Color("#23516a")
+			if preview.has(at):
 				color = Color("#327057") if fits else Color("#843e45")
 			elif at == cursor and pending.is_empty():
 				color = color.lightened(.18)
@@ -359,15 +402,21 @@ func _draw() -> void:
 		draw_rect(Rect2(GRID_ORIGIN, Vector2(GRID_SIZE) * CELL), Color("#ad8250"), false)
 		if Rect2i(Vector2i.ZERO, GRID_SIZE).encloses(candidate):
 			_draw_icon(pending, candidate, vertical, Color(1, 1, 1, .8) if fits else Color(1, .5, .5, .72))
+		else:
+			_draw_item_icon(pending, Vector2(39, 138), Vector2(47, 42), false, Color(1, .68, .56))
 
 
 func _draw_icon(fish: Dictionary, bounds: Rect2i, rotated: bool, tint: Color) -> void:
+	var center := GRID_ORIGIN + (Vector2(bounds.position) + Vector2(bounds.size) * .5) * CELL
+	var size := Vector2(bounds.size.y, bounds.size.x) if rotated else Vector2(bounds.size)
+	_draw_item_icon(fish, center, size * CELL - Vector2(10, 8), rotated, tint)
+
+
+func _draw_item_icon(fish: Dictionary, center: Vector2, box: Vector2, rotated: bool, tint: Color) -> void:
 	var texture: Texture2D = fish.get("icon_texture", fish.get("texture", FISH_ATLAS))
 	var region: Rect2 = fish.get("icon_region", fish.get("region", Rect2()))
-	var center := GRID_ORIGIN + (Vector2(bounds.position) + Vector2(bounds.size) * .5) * CELL
-	var box := Vector2(fish.cells * CELL - 12.0, CELL - 8.0)
 	var source_size := region.size if region.has_area() else texture.get_size()
-	var size_scale := 1.0 if fish.cells == 1 or fish.has("run_force") else minf(1.0, float(fish.get("length_scale", 1.28)) / 1.28)
+	var size_scale: float = fish.get("icon_scale", 1.0)
 	var icon_scale := minf(box.x / source_size.x, box.y / source_size.y) * size_scale
 	var icon := source_size * icon_scale
 	draw_set_transform(center, PI * .5 if rotated else 0.0)
