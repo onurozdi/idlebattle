@@ -367,7 +367,7 @@ func _draw_icon(fish: Dictionary, bounds: Rect2i, rotated: bool, tint: Color) ->
 	var center := GRID_ORIGIN + (Vector2(bounds.position) + Vector2(bounds.size) * .5) * CELL
 	var box := Vector2(fish.cells * CELL - 12.0, CELL - 8.0)
 	var source_size := region.size if region.has_area() else texture.get_size()
-	var size_scale := 1.0 if fish.cells == 1 else minf(1.0, float(fish.get("length_scale", 1.28)) / 1.28)
+	var size_scale := 1.0 if fish.cells == 1 or fish.has("run_force") else minf(1.0, float(fish.get("length_scale", 1.28)) / 1.28)
 	var icon_scale := minf(box.x / source_size.x, box.y / source_size.y) * size_scale
 	var icon := source_size * icon_scale
 	draw_set_transform(center, PI * .5 if rotated else 0.0)

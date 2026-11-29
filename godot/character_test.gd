@@ -228,7 +228,7 @@ func _leave_fishing() -> void:
 
 func _advance_fishing(delta: float) -> void:
 	for pad: int in Input.get_connected_joypads():
-		for control in [JOY_BUTTON_X, JOY_BUTTON_B, JOY_BUTTON_Y, JOY_BUTTON_BACK, JOY_BUTTON_RIGHT_SHOULDER,
+		for control in [JOY_BUTTON_X, JOY_BUTTON_B, JOY_BUTTON_Y, JOY_BUTTON_BACK, JOY_BUTTON_RIGHT_SHOULDER, JOY_BUTTON_LEFT_SHOULDER,
 				JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT, JOY_BUTTON_DPAD_UP, JOY_BUTTON_DPAD_DOWN]:
 			var key := Vector2i(pad, control)
 			var down := Input.is_joy_button_pressed(pad, control)
@@ -247,6 +247,7 @@ func _advance_fishing(delta: float) -> void:
 					if not fishing.active:
 						return
 				JOY_BUTTON_B: fishing.secondary_action()
+				JOY_BUTTON_LEFT_SHOULDER: fishing.cycle_drag()
 				JOY_BUTTON_X: fishing.set_action_input(pad, true)
 				JOY_BUTTON_BACK: fishing.toggle_bag()
 	fishing.advance(delta)
@@ -358,6 +359,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			match event.physical_keycode:
 				KEY_E: fishing.set_action_input("key", true)
 				KEY_F: fishing.secondary_action()
+				KEY_G: fishing.cycle_drag()
 				KEY_I: fishing.toggle_bag()
 				KEY_ESCAPE, KEY_BACKSPACE: fishing.stop_fishing()
 		return
@@ -1455,7 +1457,7 @@ func _check_lake_fishing() -> String:
 			return "The fish appeared while still being reeled underwater."
 		if fishing.wake_ripples.is_empty():
 			return "Reeling did not produce ripples on the surface."
-		if fishing.line_end != fishing.cast_point.lerp(fishing.landing_point, fishing.progress):
+		if fishing.line_end != fishing.perch.surface(LAKE_FISHING.LAND_SURFACE_Y):
 			return "The reeled line must end at the surface contact."
 		if outcome == "slack":
 			var previous_ripple: Vector2 = fishing.last_ripple
@@ -1503,16 +1505,21 @@ func _check_lake_fishing() -> String:
 			if fishing.phase != LAKE_FISHING.Phase.READY or not fishing.prompt.text.contains("snapped"):
 				return "The line did not snap after 1.5 seconds at maximum tension."
 			continue
-		for tick in 5 * ticks:
+		for tick in 14 * ticks:
+			if fishing.phase == LAKE_FISHING.Phase.REELING:
+				if fishing.tension >= 76.0:
+					fishing.set_action_input("test", false)
+				elif fishing.tension <= 48.0:
+					fishing.set_action_input("test", true)
 			_advance_fishing(dt)
-			if fishing.phase == LAKE_FISHING.Phase.CAUGHT:
+			if fishing.phase == LAKE_FISHING.Phase.CAUGHT or not fishing.active:
 				break
 		fishing.set_action_input("test", false)
 		var tip: Vector2 = actor.rod.line_tip()
 		var fish_at: Vector2 = fishing.suspended_fish_position()
 		if fishing.phase != LAKE_FISHING.Phase.CAUGHT or not fishing.fish_visible() or fish_at.y <= tip.y \
 				or not is_equal_approx(tip.distance_to(fish_at), LAKE_FISHING.HANG_LENGTH):
-			return "The fish did not hang beneath the raised rod on a taut line."
+			return "The fish did not hang beneath the raised rod (%s, phase %d, progress %.2f, tension %.1f)." % [outcome, fishing.phase, fishing.progress, fishing.tension]
 		if not fishing.prompt.text.contains("%.2f kg" % fishing.fish.kg) \
 				or not fishing.prompt.text.contains("$%d" % fishing.fish.price):
 			return "Show the catch's weight and price before keep or release."
@@ -1567,7 +1574,9 @@ func _check_lake_fishing() -> String:
 			if fishing.release_splash_age >= LAKE_FISHING.RELEASE_SPLASH_DURATION \
 					or fishing.release_splash_at.y != fishing.landing_point.y:
 				return "Releasing or dropping a fish must leave a splash at the water surface."
-	var difficulty_error := _check_fishing_difficulty()
+	var difficulty_error := _check_perch_drag(dt, ticks)
+	if difficulty_error.is_empty():
+		difficulty_error = _check_fishing_difficulty()
 	if not difficulty_error.is_empty():
 		return difficulty_error
 	fishing.leave()
@@ -1606,6 +1615,8 @@ func _check_empty_retrieval(dt: float, ticks: int) -> String:
 
 
 func _check_slack_line(dt: float, ticks: int) -> String:
+	fishing.perch.burst_left = 0.0
+	fishing.perch.pause_left = 12.0
 	for tick in ticks:
 		_advance_fishing(dt)
 		if fishing.tension == 0.0:
@@ -1634,6 +1645,54 @@ func _check_slack_line(dt: float, ticks: int) -> String:
 	return ""
 
 
+func _check_perch_drag(dt: float, ticks: int) -> String:
+	var medium := LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .70)
+	var trophy := LAKE_FISHING.size_catch(LAKE_FISHING.FISH[0], .96)
+	var model := LAKE_FISHING.PERCH_FIGHT
+	fishing._set_rod(2)
+	_enter_fishing()
+	actor.cast_time = -1.0
+	actor.fishing_stance = true
+	for index in 3:
+		fishing._reset_line()
+		fishing.fish = medium
+		fishing.drag_index = index
+		fishing._set_phase(LAKE_FISHING.Phase.REELING)
+		fishing.perch.burst_left = 2.0
+		fishing.perch.run_direction = Vector2.DOWN
+		for tick in ticks / 2:
+			_advance_fishing(dt)
+		var expected := minf(70.0, model.DRAG_LIMITS[index])
+		var payout := 92.0 * maxf(0.0, 70.0 - model.DRAG_LIMITS[index]) / 100.0
+		if not is_equal_approx(fishing.tension, expected) or not is_equal_approx(fishing.perch.payout_speed, payout):
+			return "A Lv. 2 perch and Lv. 3 rod must pay out 30%, 10% or nothing at the three drag settings."
+		if (payout > 0.0) != (fishing.perch.at.y > model.CAST_OFFSHORE):
+			return "Only a fish that overcomes the drag should pull line off the reel."
+	fishing.set_action_input("drag-test", true)
+	_advance_fishing(dt)
+	fishing.set_action_input("drag-test", false)
+	if fishing.tension <= 70.0:
+		return "Reeling into a run must add load beyond the fish's own pull."
+	fishing.perch.burst_left = 0.0
+	fishing.perch.pause_left = 1.0
+	for tick in ticks / 3:
+		_advance_fishing(dt)
+	if fishing.tension >= 70.0 or fishing.perch.payout_speed > 0.0:
+		return "A resting fish must stop paying out line and let tension fall."
+	for edge in ["shore", "distance"]:
+		fishing.fish = trophy
+		fishing._set_phase(LAKE_FISHING.Phase.REELING)
+		fishing.perch.at = Vector2(LAKE_FISHING.OPEN_WATER_LEFT, 200.0) if edge == "shore" \
+			else fishing.perch.angler + Vector2(0.0, model.MAX_DISTANCE + 1.0)
+		_advance_fishing(dt)
+		if fishing.phase != LAKE_FISHING.Phase.WAITING or not fishing.prompt.text.contains("Fish escaped"):
+			return "Perch must escape at the shoreline and at the twenty-metre limit."
+		if fishing.line_end != fishing.cast_point:
+			return "The float must stay in the water after a fish runs off."
+	fishing.leave()
+	return ""
+
+
 func _check_fishing_difficulty() -> String:
 	var ticks := Engine.physics_ticks_per_second
 	var dt := 1.0 / ticks
@@ -1658,7 +1717,12 @@ func _check_fishing_difficulty() -> String:
 				return "A level-two perch should quickly load a level-one rod."
 		elif fishing.tension >= weak_tension or fishing.progress <= weak_progress:
 			return "The stronger rod must make more progress at lower tension on the same catch."
-		for tick in 5 * ticks:
+		for tick in 14 * ticks:
+			if rod_level == 2 and fishing.phase == LAKE_FISHING.Phase.REELING:
+				if fishing.tension >= 76.0:
+					fishing.set_action_input("difficulty", false)
+				elif fishing.tension <= 48.0:
+					fishing.set_action_input("difficulty", true)
 			_advance_fishing(dt)
 			if fishing.phase == LAKE_FISHING.Phase.CAUGHT or fishing.phase == LAKE_FISHING.Phase.READY:
 				break
@@ -1666,7 +1730,7 @@ func _check_fishing_difficulty() -> String:
 		if rod_level == 1 and (fishing.phase != LAKE_FISHING.Phase.READY or not fishing.prompt.text.contains("snapped")):
 			return "Holding the reel on an under-level rod should snap the line before landing the fish."
 		if rod_level == 2 and fishing.phase != LAKE_FISHING.Phase.CAUGHT:
-			return "A matching rod should land the same perch on continuous reeling."
+			return "A matching rod should land the same perch with pauses during runs."
 		fishing.leave()
 	_enter_fishing()
 	fishing._reset_line()
@@ -1676,18 +1740,18 @@ func _check_fishing_difficulty() -> String:
 	fishing.fish = perch
 	fishing._set_phase(LAKE_FISHING.Phase.REELING)
 	var pauses := 0
-	for tick in 15 * ticks:
-		if fishing.tension >= 68.0 and fishing.held.has("difficulty"):
+	for tick in 36 * ticks:
+		if fishing.tension >= 86.0 and fishing.held.has("difficulty"):
 			fishing.set_action_input("difficulty", false)
 			pauses += 1
-		elif fishing.tension <= 29.0:
+		elif fishing.tension <= 50.0:
 			fishing.set_action_input("difficulty", true)
 		_advance_fishing(dt)
 		if fishing.phase == LAKE_FISHING.Phase.CAUGHT or fishing.phase == LAKE_FISHING.Phase.READY:
 			break
 	fishing.set_action_input("difficulty", false)
 	if fishing.phase != LAKE_FISHING.Phase.CAUGHT or pauses < 2:
-		return "The basic rod must still be able to land the stronger fish with repeated pulls and pauses."
+		return "The basic rod must still be able to land the stronger fish with repeated pulls and pauses (phase %d, progress %.2f, tension %.1f, pauses %d)." % [fishing.phase, fishing.progress, fishing.tension, pauses]
 	return ""
 
 
