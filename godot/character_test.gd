@@ -1514,15 +1514,17 @@ func _check_sailing() -> String:
 	var mooring: Vector2 = sea.ship.position
 	for tick in 60:
 		sea.advance(step, Vector2.RIGHT)
-	if sea.ship.position != mooring or angle_difference(PI * .5, sea.ship.rotation) <= .25:
-		return "The helm must change the heading without applying throttle."
-	for tick in 60:
-		sea.advance(step, Vector2.LEFT)
-	for tick in 180:
+	if sea.ship.position != mooring or not is_equal_approx(sea.ship.rotation, PI * .5):
+		return "An idle outboard must not spin the boat in place."
+	for tick in 510:
 		sea.advance(step, Vector2.UP)
+		if tick == 35 and (sea.speed <= 0.0 or sea.speed > OPEN_SEAS.CRUISE_SPEED * .20):
+			return "The boat must ease into its acceleration from rest."
 	if (sea.can_moor() or sea.hull != 100 or sea.camera.position != sea.ship.position
 			or sea._wake.is_empty() or sea._wake.size() > OPEN_SEAS.MAX_WAKE_PATCHES):
 		return "Leaving harbor must center the camera, preserve the hull and emit a bounded wake."
+	if sea.speed < OPEN_SEAS.CRUISE_SPEED * .88 or sea.speed > OPEN_SEAS.CRUISE_SPEED:
+		return "Forward throttle must approach the new cruising speed."
 	var original_patch := sea._wake.back() as OPEN_SEAS.WakePatch
 	var original_start := original_patch.start
 	var original_end := original_patch.end
@@ -1530,21 +1532,17 @@ func _check_sailing() -> String:
 		sea.advance(step, Vector2(1.0, -1.0))
 	var newest_patch := sea._wake.back() as OPEN_SEAS.WakePatch
 	if (not sea._wake.has(original_patch) or original_patch.start != original_start or original_patch.end != original_end
-			or absf((original_end - original_start).angle_to(newest_patch.end - newest_patch.start)) < .3):
+			or absf((original_end - original_start).angle_to(newest_patch.end - newest_patch.start)) < .15):
 		return "Foam must preserve its original position and follow the curve of the turn."
-	var heading := sea.ship.rotation
-	var reverse_start := sea.ship.position
-	for tick in 210:
-		sea.advance(step, Vector2.DOWN)
-		if sea.speed >= 0.0:
-			reverse_start = sea.ship.position
-	if (sea.speed >= 0.0 or not is_equal_approx(heading, sea.ship.rotation)
-			or (sea.ship.position - reverse_start).dot(Vector2.from_angle(heading)) >= -20.0):
-		return "Reverse must move the boat stern-first without changing its heading."
+	if absf(sea.ship.velocity.angle_to(Vector2.from_angle(sea.ship.rotation))) < .08:
+		return "The boat's momentum must carry it through a turn."
+	var braking_error := _check_boat_braking(step)
+	if not braking_error.is_empty():
+		return braking_error
 	sea.launch()
 	# Approach the exposed reef southeast of the harbor.
 	sea.ship.position = mooring + Vector2(352.0, 0.0)
-	for tick in 350:
+	for tick in 630:
 		sea.advance(step, Vector2.UP)
 		if sea.hull < 100:
 			break
@@ -1557,10 +1555,10 @@ func _check_sailing() -> String:
 	if sea.camera.offset != Vector2.ZERO:
 		return "The impact shake must settle back to a centered view."
 	var after_reef := sea.hull
+	sea.launch()
 	sea.ship.position = mooring + Vector2(-78, 13)
 	sea.ship.rotation = -PI * .5
-	sea.speed = 0.0
-	for tick in 300:
+	for tick in 570:
 		sea.advance(step, Vector2.UP)
 	if sea.hull >= after_reef:
 		return "Running into the island coastline must damage the hull."
@@ -1569,6 +1567,32 @@ func _check_sailing() -> String:
 	if (at_sea or not in_town or not actor.visible or actor.anchor_x != BOAT_BOARDING_X
 			or not camera.is_current() or sea.hull >= after_reef):
 		return "Mooring must return the player to the same deck and retain hull damage."
+	return ""
+
+
+func _check_boat_braking(step: float) -> String:
+	sea.launch()
+	for tick in 510:
+		sea.advance(step, Vector2.UP)
+	var cruise := sea.speed
+	for tick in 120:
+		sea.advance(step, Vector2.ZERO)
+	var coast := sea.speed
+	if coast >= cruise or coast < cruise * .4:
+		return "Releasing throttle must let the skiff coast and slow progressively."
+
+	sea.launch()
+	for tick in 510:
+		sea.advance(step, Vector2.UP)
+	for tick in 120:
+		sea.advance(step, Vector2.DOWN)
+	if sea.speed >= coast - 20.0:
+		return "Counter-thrust must brake faster than passive water drag."
+	var heading := sea.ship.rotation
+	for tick in 210:
+		sea.advance(step, Vector2.DOWN)
+	if sea.speed >= -10.0 or not is_equal_approx(heading, sea.ship.rotation):
+		return "Holding reverse past the stop must move the skiff stern-first."
 	return ""
 
 

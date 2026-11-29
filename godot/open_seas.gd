@@ -7,17 +7,22 @@ const GEOMETRY := preload("res://sea_geometry.gd")
 const NAVIGATION_MARGIN := Vector2(484.0, 274.0)
 const FOAM_SIZE := Vector2(48, 34)
 const FOAM_ATLAS_Y := 584.0
-const CRUISE_SPEED := 218.0
-const MIN_CRUISE_SPEED := 76.0
+const CRUISE_SPEED := 109.0
+const MIN_CRUISE_SPEED := 38.0
 const REVERSE_SPEED_RATIO := .42
-const ACCELERATION := 195.0
-const COAST_DECELERATION := 164.0
-const BRAKING := 285.0
-const IDLE_TURN_RATE := .72
-const TURN_RATE := 1.48
+const THRUST_PER_TOP_SPEED := .80
+const REVERSE_THRUST_RATIO := .67
+const THROTTLE_RESPONSE := 2.25
+const NEUTRAL_RESPONSE := 3.6
+const COUNTER_THRUST_RESPONSE := 4.7
+const STEERING_RESPONSE := 6.0
+const YAW_RESPONSE := 4.2
+const SIDE_DRAG := 2.75
+const MAX_OUTBOARD_ANGLE := .24
+const IMPACT_SPEED_MIN := 11.0
 const MOOR_RANGE := 94.0
 const WAKE_LIFETIME := 1.05
-const WAKE_SPACING := 13.0
+const WAKE_SPACING := 8.0
 const MAX_WAKE_PATCHES := 18
 const SHORE_LAYER := 4
 const HIT_SHAKE_DURATION := .24
@@ -37,7 +42,9 @@ class WakePatch:
 
 var ship: CharacterBody2D
 var camera: Camera2D
-var speed := 0.0
+var speed: float:
+	get:
+		return ship.velocity.dot(Vector2.from_angle(ship.rotation))
 var hull := 100
 var impact_time := 0.0
 var last_damage := 0
@@ -50,6 +57,9 @@ var _shore_contact_time := 0.0
 var _shake_time := 0.0
 var _shake_impulse := Vector2.ZERO
 var _boat_view: BOAT_VIEW
+var _motor_throttle := 0.0
+var _steering := 0.0
+var _yaw_rate := 0.0
 
 
 func _ready() -> void:
@@ -101,7 +111,10 @@ func launch() -> void:
 	ship.rotation = PI * .5
 	camera.position = ship.position
 	camera.offset = Vector2.ZERO
-	speed = 0.0
+	ship.velocity = Vector2.ZERO
+	_motor_throttle = 0.0
+	_steering = 0.0
+	_yaw_rate = 0.0
 	impact_time = 0.0
 	last_damage = 0
 	_shore_contact_time = 0.0
@@ -133,27 +146,23 @@ func advance(delta: float, helm: Vector2) -> void:
 	impact_time = maxf(0.0, impact_time - delta)
 	_shore_contact_time = maxf(0.0, _shore_contact_time - delta)
 	_shake_time = maxf(0.0, _shake_time - delta)
-	var throttle := clampf(-helm.y, -1.0, 1.0)
-	var target_speed := top_speed() * throttle
-	if throttle < 0.0:
-		target_speed *= REVERSE_SPEED_RATIO
-	var rate := ACCELERATION
-	if speed * target_speed < 0.0:
-		rate = BRAKING
-	elif absf(target_speed) < absf(speed):
-		rate = COAST_DECELERATION
-	speed = move_toward(speed, target_speed, rate * delta)
-	var turn_rate := lerpf(IDLE_TURN_RATE, TURN_RATE, clampf(absf(speed) / CRUISE_SPEED, 0.0, 1.0))
-	ship.rotation = wrapf(ship.rotation + clampf(helm.x, -1.0, 1.0) * turn_rate * delta, -PI, PI)
-	var velocity := Vector2.from_angle(ship.rotation) * speed
+	_integrate_motion(delta, helm)
 	var before := ship.position
-	if not is_zero_approx(speed):
-		var collision := ship.move_and_collide(velocity * delta)
+	if ship.velocity.length_squared() > 0.0:
+		var collision := ship.move_and_collide(ship.velocity * delta)
 		if collision != null:
 			var normal := collision.get_normal()
-			_hit_shore(-velocity.dot(normal), normal)
+			var impact_speed := -ship.velocity.dot(normal)
+			_hit_shore(impact_speed, normal)
+			if impact_speed > 0.0:
+				ship.velocity = ship.velocity.slide(normal)
 			ship.move_and_collide(collision.get_remainder().slide(normal))
-	ship.position = ship.position.clamp(NAVIGATION_MARGIN, GEOMETRY.MAP_SIZE - NAVIGATION_MARGIN)
+	var chart_position := ship.position.clamp(NAVIGATION_MARGIN, GEOMETRY.MAP_SIZE - NAVIGATION_MARGIN)
+	if chart_position.x != ship.position.x:
+		ship.velocity.x = 0.0
+	if chart_position.y != ship.position.y:
+		ship.velocity.y = 0.0
+	ship.position = chart_position
 	camera.position = ship.position
 	var shake := _shake_time / HIT_SHAKE_DURATION
 	var wave := (1.0 - shake) * TAU * 2.5
@@ -163,18 +172,51 @@ func advance(delta: float, helm: Vector2) -> void:
 	queue_redraw()
 
 
+func _integrate_motion(delta: float, helm: Vector2) -> void:
+	var throttle := clampf(-helm.y, -1.0, 1.0)
+	var response := THROTTLE_RESPONSE
+	if is_zero_approx(throttle):
+		response = NEUTRAL_RESPONSE
+	elif throttle * speed < 0.0:
+		response = COUNTER_THRUST_RESPONSE
+	_motor_throttle = lerpf(_motor_throttle, throttle, 1.0 - exp(-response * delta))
+	_steering = lerpf(_steering, clampf(helm.x, -1.0, 1.0), 1.0 - exp(-STEERING_RESPONSE * delta))
+
+	var cruise := top_speed()
+	# Both the prop wash and water moving along the hull help turn the boat.
+	var desired_yaw := _steering * (.44 * _motor_throttle + .62 * clampf(speed / cruise, -1.0, 1.0))
+	_yaw_rate = lerpf(_yaw_rate, desired_yaw, 1.0 - exp(-YAW_RESPONSE * delta))
+	if absf(_yaw_rate) < .001 and absf(desired_yaw) < .001:
+		_yaw_rate = 0.0
+	ship.rotation = wrapf(ship.rotation + _yaw_rate * delta, -PI, PI)
+
+	var forward := Vector2.from_angle(ship.rotation)
+	var side := forward.orthogonal()
+	var surge := ship.velocity.dot(forward)
+	var full_thrust := cruise * THRUST_PER_TOP_SPEED
+	var astern_thrust := full_thrust * REVERSE_THRUST_RATIO
+	var thrust := _motor_throttle * (astern_thrust if _motor_throttle < 0.0 else full_thrust)
+	# Drag is linear near rest and rises quadratically. A stern-first hull has a lower terminal speed.
+	var drag_limit := cruise * REVERSE_SPEED_RATIO if surge < 0.0 else cruise
+	var flow := absf(surge) / drag_limit
+	var drag := signf(surge) * flow * (.43 + .57 * flow) * (astern_thrust if surge < 0.0 else full_thrust)
+	var lateral_drag := side * ship.velocity.dot(side) * SIDE_DRAG
+	var prop_direction := forward.rotated(-_steering * MAX_OUTBOARD_ANGLE)
+	ship.velocity += (prop_direction * thrust - forward * drag - lateral_drag) * delta
+	if is_zero_approx(throttle) and absf(_motor_throttle) < .004 and ship.velocity.length_squared() < .25:
+		ship.velocity = Vector2.ZERO
+
+
 func _hit_shore(impact_speed: float, normal: Vector2) -> void:
 	var new_contact := _shore_contact_time == 0.0
 	_shore_contact_time = .14
-	if impact_speed > 22.0:
-		speed *= .38
-		if new_contact and hull > 0:
-			var force := clampf(impact_speed / CRUISE_SPEED, 0.0, 1.0)
-			last_damage = mini(hull, roundi(lerpf(4.0, 18.0, force)))
-			hull -= last_damage
-			impact_time = .9
-			_shake_time = HIT_SHAKE_DURATION
-			_shake_impulse = normal * lerpf(1.5, 3.5, force)
+	if impact_speed > IMPACT_SPEED_MIN and new_contact and hull > 0:
+		var force := clampf(impact_speed / CRUISE_SPEED, 0.0, 1.0)
+		last_damage = mini(hull, roundi(lerpf(4.0, 18.0, force)))
+		hull -= last_damage
+		impact_time = .9
+		_shake_time = HIT_SHAKE_DURATION
+		_shake_impulse = normal * lerpf(1.5, 3.5, force)
 
 
 func _update_wake(delta: float, water_speed: float) -> void:
@@ -182,7 +224,7 @@ func _update_wake(delta: float, water_speed: float) -> void:
 		_wake[i].age += delta
 		if _wake[i].age >= WAKE_LIFETIME:
 			_wake.remove_at(i)
-	if water_speed < 23.0 or absf(speed) < 18.0:
+	if water_speed < 12.0 or absf(speed) < 9.0:
 		_wake_anchor = Vector2.INF
 		return
 	_wake_tip = ship.position - Vector2.from_angle(ship.rotation) * BOAT_VIEW.PROP_DISTANCE

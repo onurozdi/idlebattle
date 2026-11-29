@@ -4,7 +4,7 @@ const MODEL_PATH := "res://assets/starter-skiff.glb"
 const HELMSMAN_PATH := "res://assets/skiff-helmsman.glb"
 const TEXTURE_SIZE := 104
 const CAMERA_AT := Vector3(0.0, 200.0, 211.0)
-const HULL_SCALE := .90
+const HULL_SCALE := .83
 const PROP_DISTANCE := 38.0 * HULL_SCALE
 
 var _viewport: SubViewport
