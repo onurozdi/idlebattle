@@ -10,7 +10,9 @@ const SHOT_RANGE := preload("res://shot_range.gd")
 const LAKE_FISHING := preload("res://lake_fishing.gd")
 const DROPPED_ITEMS := preload("res://dropped_items.gd")
 const LAKE := preload("res://assets/lake.webp")
-const TOWN := preload("res://assets/harbor-town.webp")
+const TOWN := preload("res://assets/town-waterfront.webp")
+const OPEN_SEAS := preload("res://open_seas.gd")
+const HELM_STICK := preload("res://helm_stick.gd")
 const DECK_Y := 378.0
 const HITS_PER_LEVEL := 4
 const STAGE_WIDTH := CHARACTER.STAGE_WIDTH
@@ -22,8 +24,13 @@ const RIFLE_SPREAD_PER_SHOT := .65
 const RIFLE_MAX_EXTRA_SPREAD := 7.0
 const EXIT_RANGE := 34.0
 const MARKET_X := 735.0
+const WATERFRONT_LEFT := -1010.0
+const BOAT_WALK_LIMIT := -934.0
+const BOAT_STERN_X := -626.0
+const BOAT_BOARDING_X := -699.0
+const PIER_ENTRY_X := -503.0
 enum Target { DEER, BEAR, SNAKE, BOAR }
-enum WorldAction { NONE, TOWN, WOODS, TAKE, SELL }
+enum WorldAction { NONE, TOWN, WOODS, TAKE, SELL, SAIL }
 const ANIMALS := [DEER, BEAR, SNAKE, BOAR]
 const ANIMAL_NAMES := ["Deer", "Bear", "Snake", "Boar"]
 const PAD_ACTIONS := {JOY_BUTTON_X: "cast", JOY_BUTTON_B: "fall", JOY_BUTTON_Y: "reset",
@@ -36,11 +43,15 @@ var actor: Node2D
 var animal: Node2D
 var shot_range: Node2D
 var camera: Camera2D
+var sea: OPEN_SEAS
+var helm_stick: HELM_STICK
+var helm_hint: Label
 var fishing: Node2D
 var woods_drops: Node2D
 var town_drops: Node2D
 var pickup: DROPPED_ITEMS.Drop
 var in_town := false
+var at_sea := false
 var cash := 0
 var fishing_button: Button
 var context_button: Button
@@ -102,6 +113,8 @@ func _ready() -> void:
 	camera.zoom = Vector2.ONE * VIEW_ZOOM
 	camera.position = Vector2(HALF_VIEW, 270.0)
 	add_child(camera)
+	sea = OPEN_SEAS.new()
+	add_child(sea)
 	shot_range = SHOT_RANGE.new()
 	shot_range.z_index = 15
 	add_child(shot_range)
@@ -125,6 +138,7 @@ func _ready() -> void:
 		drops.z_index = 6
 		drops.horizontal_limits = Vector2(CHARACTER.STAGE_LEFT, CHARACTER.STAGE_RIGHT)
 		add_child(drops)
+	town_drops.horizontal_limits.x = BOAT_WALK_LIMIT
 	town_drops.hide()
 	var dock_layer := CanvasLayer.new()
 	add_child(dock_layer)
@@ -141,9 +155,14 @@ func _ready() -> void:
 	_select_target(0)
 	if "--self-test" in OS.get_cmdline_user_args():
 		_self_test.call_deferred()
+	elif "--harbor-start" in OS.get_cmdline_user_args():
+		_switch_room(true, PIER_ENTRY_X)
 
 
 func _physics_process(delta: float) -> void:
+	if at_sea:
+		_advance_sea(delta)
+		return
 	_update_fishing_notice(delta)
 	woods_drops.advance(delta)
 	town_drops.advance(delta)
@@ -182,13 +201,13 @@ func _physics_process(delta: float) -> void:
 					_command(command, pad)
 			pad_buttons[key] = down
 		_set_fire_input(pad, Input.get_joy_axis(pad, JOY_AXIS_TRIGGER_RIGHT) > .45)
-	if fishing.active:
+	if at_sea or fishing.active:
 		return
 	var bag_open: bool = fishing.backpack.visible
 	var wants_fire: bool = not in_town and not bag_open and (fire_pending or (actor.equipped == CHARACTER.Weapon.RIFLE and not held_fire.is_empty()))
 	actor.aim = aim_point
 	if in_town:
-		actor.advance(delta, 0.0 if bag_open else movement, CHARACTER.STAGE_LEFT, CHARACTER.STAGE_RIGHT, player_health)
+		actor.advance(delta, 0.0 if bag_open else movement, BOAT_WALK_LIMIT, CHARACTER.STAGE_RIGHT, player_health)
 		animal.return_home(delta)
 	else:
 		_advance_combatants(delta, 0.0 if bag_open else movement)
@@ -220,7 +239,9 @@ func _physics_process(delta: float) -> void:
 
 
 func _follow_camera(delta: float) -> void:
-	var target_x := clampf(actor.anchor_x + 180.0, HALF_VIEW, STAGE_WIDTH - HALF_VIEW)
+	var camera_left := WATERFRONT_LEFT + HALF_VIEW if in_town else HALF_VIEW
+	var look_ahead: float = actor.facing * 180.0 if in_town else 180.0
+	var target_x := clampf(actor.anchor_x + look_ahead, camera_left, STAGE_WIDTH - HALF_VIEW)
 	if fishing.backpack.visible:
 		target_x = maxf(target_x, _inventory_safe_camera_x())
 	camera.position.x = move_toward(camera.position.x, target_x, delta * 335.0)
@@ -365,6 +386,8 @@ func _notification(what: int) -> void:
 		held_fire.clear()
 		fire_pending = false
 		rifle_burst_shots = 0
+		if helm_stick != null:
+			helm_stick.release()
 		if fishing != null:
 			fishing.held.clear()
 			if fishing.cast_source != null:
@@ -372,6 +395,8 @@ func _notification(what: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if at_sea:
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
 		_set_fire_input("mouse", false)
 		_set_fire_input("button", false)
@@ -397,6 +422,10 @@ func _bag_pad_action(control: int) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if at_sea:
+		if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_E:
+			_moor_boat()
+		return
 	if demo_menu.visible:
 		if event is InputEventKey and event.pressed and not event.echo:
 			match event.physical_keycode:
@@ -455,6 +484,10 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _command(command: String, source: Variant = null) -> void:
+	if at_sea:
+		if command == "cast":
+			_moor_boat()
+		return
 	if command == "demo":
 		_toggle_demo()
 		return
@@ -559,7 +592,7 @@ func _finish_pickup() -> void:
 
 
 func _world_action() -> WorldAction:
-	if actor.fallen or fishing.active or fishing.backpack.visible:
+	if at_sea or actor.fallen or fishing.active or fishing.backpack.visible:
 		return WorldAction.NONE
 	if not in_town and actor.anchor_x <= CHARACTER.STAGE_LEFT + EXIT_RANGE:
 		return WorldAction.TOWN
@@ -567,6 +600,8 @@ func _world_action() -> WorldAction:
 		return WorldAction.WOODS
 	if _room_drops().nearest(actor.anchor_x) != null:
 		return WorldAction.TAKE
+	if in_town and actor.anchor_x <= BOAT_STERN_X:
+		return WorldAction.SAIL
 	if in_town and absf(actor.anchor_x - MARKET_X) <= 70.0:
 		return WorldAction.SELL
 	return WorldAction.NONE
@@ -583,20 +618,30 @@ func _use_world_action(source: Variant = null) -> void:
 		WorldAction.SELL:
 			cash += fishing.backpack.sell_fish()
 			_update_world_action()
-		WorldAction.NONE: _enter_fishing(source)
+		WorldAction.SAIL: _sail()
+		WorldAction.NONE:
+			if not in_town:
+				_enter_fishing(source)
 
 
-func _switch_room(to_town: bool) -> void:
+func _switch_room(to_town: bool, dock_entry := INF) -> void:
 	in_town = to_town
 	actor.holstered = to_town
 	actor.move_speed = 0.0
 	actor.anchor_x = CHARACTER.STAGE_RIGHT - 22.0 if to_town else CHARACTER.STAGE_LEFT + 22.0
 	actor.facing = -1.0 if to_town else 1.0
+	if dock_entry != INF:
+		actor.anchor_x = dock_entry
+		actor.facing = 1.0 if dock_entry <= BOAT_STERN_X else -1.0
 	aim_point = Vector2(STAGE_WIDTH - 150.0 if to_town else 410.0, 315.0)
 	actor.aim = aim_point
 	actor.last_pose.clear()
-	actor.advance(1.0 / Engine.physics_ticks_per_second, 0.0, CHARACTER.STAGE_LEFT, CHARACTER.STAGE_RIGHT, player_health)
+	var left := BOAT_WALK_LIMIT if to_town else CHARACTER.STAGE_LEFT
+	actor.advance(1.0 / Engine.physics_ticks_per_second, 0.0, left, CHARACTER.STAGE_RIGHT, player_health)
 	camera.position.x = STAGE_WIDTH - HALF_VIEW if to_town else HALF_VIEW
+	if dock_entry != INF:
+		camera.position.x = maxf(WATERFRONT_LEFT + HALF_VIEW, actor.anchor_x + actor.facing * 180.0)
+	camera.force_update_scroll()
 	woods_drops.visible = not to_town
 	town_drops.visible = to_town
 	animal.visible = not to_town
@@ -616,6 +661,86 @@ func _switch_room(to_town: bool) -> void:
 	queue_redraw()
 
 
+func _sail() -> void:
+	at_sea = true
+	actor.hide()
+	town_drops.hide()
+	camera.enabled = false
+	notice_time = 0.0
+	fishing_notice.hide()
+	fishing.reel_indicator.hide()
+	shore_actions.hide()
+	backpack_button.hide()
+	crouch_button.hide()
+	demo_toggle.hide()
+	helm_stick.show()
+	helm_hint.show()
+	title_label.text = "Open Seas"
+	equipped_label.text = ""
+	sea.launch()
+	_update_helm()
+	queue_redraw()
+
+
+func _moor_boat() -> void:
+	if not sea.can_moor():
+		return
+	at_sea = false
+	sea.moor()
+	camera.enabled = true
+	camera.make_current()
+	actor.show()
+	helm_stick.release()
+	helm_stick.hide()
+	helm_hint.hide()
+	backpack_button.show()
+	crouch_button.show()
+	demo_toggle.visible = demo_tools_enabled
+	_switch_room(true, BOAT_BOARDING_X)
+	_update_ammo()
+
+
+func _advance_sea(delta: float) -> void:
+	var course := Vector2(
+		float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) -
+		float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT)),
+		float(Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN)) -
+		float(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP)))
+	for pad: int in Input.get_connected_joypads():
+		var stick := Vector2(Input.get_joy_axis(pad, JOY_AXIS_LEFT_X), Input.get_joy_axis(pad, JOY_AXIS_LEFT_Y))
+		if stick.length_squared() > .22 * .22:
+			course = stick
+		var key := Vector2i(pad, JOY_BUTTON_X)
+		var interact := Input.is_joy_button_pressed(pad, JOY_BUTTON_X)
+		var was_down: bool = pad_buttons.get(key, false)
+		pad_buttons[key] = interact
+		if interact and not was_down and sea.can_moor():
+			_moor_boat()
+			return
+	if helm_stick.course != Vector2.ZERO:
+		course = helm_stick.course
+	sea.advance(delta, course.limit_length())
+	animal.return_home(delta)
+	woods_drops.advance(delta)
+	town_drops.advance(delta)
+	_update_helm()
+
+
+func _update_helm() -> void:
+	player_health_label.text = "Hull  %d%%" % sea.hull
+	player_health_meter.value = sea.hull
+	if sea.impact_time > 0.0:
+		status.text = "Hull damage  −%d%%" % sea.last_damage
+	else:
+		status.text = ""
+	var show_moor := sea.can_moor()
+	if context_button.visible != show_moor or context_button.text != "Moor  E / X":
+		context_button.visible = show_moor
+		context_button.text = "Moor  E / X"
+		context_button.reset_size()
+		context_button.position = Vector2(480.0 - context_button.size.x * .5, 164.0)
+
+
 func _update_world_action() -> void:
 	var action := _world_action()
 	context_button.visible = action != WorldAction.NONE
@@ -623,7 +748,7 @@ func _update_world_action() -> void:
 	backpack_button.disabled = actor.fallen
 	crouch_button.disabled = actor.fallen or fishing.backpack.visible
 	crouch_button.button_pressed = actor.crouching
-	var needs_rod: bool = action == WorldAction.NONE and not actor.rod_in_hand
+	var needs_rod: bool = action == WorldAction.NONE and (in_town or not actor.rod_in_hand)
 	fishing_button.text = "Cast  E / X" if action == WorldAction.NONE else "Use  E / X"
 	fishing_button.visible = not needs_rod and (action == WorldAction.NONE or not shoot_button.visible)
 	fishing_button.disabled = actor.fallen or fishing.backpack.visible or needs_rod \
@@ -639,6 +764,7 @@ func _update_world_action() -> void:
 	match action:
 		WorldAction.TOWN: context_button.text = "To the town  E / X"
 		WorldAction.WOODS: context_button.text = "To the woods  E / X"
+		WorldAction.SAIL: context_button.text = "Set Sail  E / X"
 		WorldAction.TAKE:
 			var drop: DROPPED_ITEMS.Drop = _room_drops().nearest(actor.anchor_x)
 			context_button.text = "Take %s  E / X" % drop.item.label
@@ -868,6 +994,21 @@ func _make_controls() -> void:
 	context_button = _hud_button("", _command.bind("cast"), panel)
 	context_button.hide()
 	layer.add_child(context_button)
+	helm_stick = HELM_STICK.new()
+	helm_stick.position = Vector2(24, 420)
+	layer.add_child(helm_stick)
+	helm_hint = Label.new()
+	helm_hint.text = "Steer  WASD / Left Stick"
+	helm_hint.position = Vector2(360, 491)
+	helm_hint.size.x = 240
+	helm_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	helm_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	helm_hint.add_theme_font_size_override("font_size", 13)
+	helm_hint.add_theme_color_override("font_color", Color("#f3ddaf"))
+	helm_hint.add_theme_color_override("font_outline_color", Color("#112737"))
+	helm_hint.add_theme_constant_override("outline_size", 5)
+	helm_hint.hide()
+	layer.add_child(helm_hint)
 	fishing_notice = Label.new()
 	fishing_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	fishing_notice.add_theme_color_override("font_color", Color("#ffe3ba"))
@@ -1010,11 +1151,10 @@ func _poll_demo_pads() -> void:
 
 
 func _draw() -> void:
+	if at_sea:
+		return
 	if in_town:
-		var image_size := TOWN.get_size()
-		var street_y := 605.0
-		draw_texture_rect_region(TOWN, Rect2(0.0, -51.0, STAGE_WIDTH, DECK_Y + 51.0), Rect2(0.0, 0.0, image_size.x, street_y))
-		draw_texture_rect_region(TOWN, Rect2(0.0, DECK_Y, STAGE_WIDTH, 213.0), Rect2(0.0, street_y, image_size.x, image_size.y - street_y))
+		draw_texture_rect(TOWN, Rect2(Vector2(WATERFRONT_LEFT, -51.0), TOWN.get_size()), false)
 		return
 	draw_texture_rect(LAKE, Rect2(0, -51, STAGE_WIDTH, 642), false)
 	var deck: Rect2 = deck_blocks[0]
@@ -1265,11 +1405,13 @@ func _self_test() -> void:
 		world_error = _check_gear_inventory()
 	if world_error.is_empty():
 		world_error = _check_inventory_drops()
+	if world_error.is_empty():
+		world_error = _check_sailing()
 	if not world_error.is_empty():
 		push_error(world_error)
 		get_tree().quit(1)
 		return
-	print("Character test passed: lake fishing, item drops, town, wildlife, weapons and player gaits.")
+	print("Character test passed: lake fishing, item drops, town, wildlife, weapons, player gaits and sailing.")
 	get_tree().quit()
 
 
@@ -1330,6 +1472,43 @@ func _check_town_wildlife() -> String:
 			or actor.parts.hips.position.y < DECK_Y - 32.0:
 		return "Crouch walking must lower the body and cap movement speed."
 	actor.reset_pose()
+	return ""
+
+
+func _check_sailing() -> String:
+	var step := 1.0 / Engine.physics_ticks_per_second
+	actor.reset_pose()
+	_switch_room(true, PIER_ENTRY_X)
+	for tick in 155:
+		actor.advance(step, -1.0, BOAT_WALK_LIMIT, CHARACTER.STAGE_RIGHT)
+	if _world_action() != WorldAction.SAIL:
+		return "Walking over the harbor gangway must reach the Set Sail action."
+	_command("cast")
+	if not at_sea or actor.visible or not sea.camera.is_current():
+		return "Set Sail must hand the view and controls over to the boat."
+	var mooring: Vector2 = sea.ship.position
+	for tick in 210:
+		sea.advance(step, Vector2.RIGHT)
+	if (sea.can_moor() or sea.hull != 100 or sea.camera.position != sea.ship.position
+			or sea._wake.is_empty() or sea._wake.size() > OPEN_SEAS.MAX_WAKE_PATCHES):
+		return "Leaving harbor must center the camera, preserve the hull and emit a bounded wake."
+	for tick in 370:
+		sea.advance(step, Vector2.DOWN)
+	if sea.hull >= 100 or sea.top_speed() >= OPEN_SEAS.CRUISE_SPEED:
+		return "A head-on reef collision must damage the hull and reduce top speed."
+	var after_reef := sea.hull
+	sea.ship.position = mooring + Vector2(-78, 13)
+	sea.ship.rotation = -PI * .5
+	sea.speed = 0.0
+	for tick in 300:
+		sea.advance(step, Vector2.UP)
+	if sea.hull >= after_reef:
+		return "Running into the island coastline must damage the hull."
+	sea.ship.position = mooring
+	_command("cast")
+	if (at_sea or not in_town or not actor.visible or actor.anchor_x != BOAT_BOARDING_X
+			or not camera.is_current() or sea.hull >= after_reef):
+		return "Mooring must return the player to the same deck and retain hull damage."
 	return ""
 
 
