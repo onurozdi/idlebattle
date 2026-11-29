@@ -2,11 +2,14 @@ extends Node2D
 
 const CHART := preload("res://assets/open-seas.webp")
 const BOAT := preload("res://assets/sea-boat.webp")
+const BOAT_FLOW := preload("res://assets/sea-boat-flow.png")
+const BOAT_HEADING_SHADER := preload("res://boat_heading.gdshader")
 const GEOMETRY := preload("res://sea_geometry.gd")
 const NAVIGATION_MARGIN := Vector2(484.0, 274.0)
 const HEADING_COUNT := 16
 const HEADING_STEP := TAU / HEADING_COUNT
 const FRAME_SIZE := Vector2(132, 146)
+const BOAT_DISPLAY_SIZE := Vector2(168, 176)
 const FOAM_SIZE := Vector2(48, 34)
 const CRUISE_SPEED := 218.0
 const MIN_CRUISE_SPEED := 76.0
@@ -50,6 +53,11 @@ var _foam_variant := 0
 var _shore_contact_time := 0.0
 var _shake_time := 0.0
 var _shake_impulse := Vector2.ZERO
+var _boat_view: ColorRect
+var _boat_material: ShaderMaterial
+var _visual_yaw := INF
+var _visual_frame := -1
+var _stern_offset := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -85,6 +93,18 @@ func _ready() -> void:
 	ship.add_child(collider)
 	add_child(ship)
 
+	_boat_material = ShaderMaterial.new()
+	_boat_material.shader = BOAT_HEADING_SHADER
+	_boat_material.set_shader_parameter("boat_atlas", BOAT)
+	_boat_material.set_shader_parameter("flow_atlas", BOAT_FLOW)
+	_boat_material.set_shader_parameter("frame_size", FRAME_SIZE)
+	_boat_material.set_shader_parameter("display_size", BOAT_DISPLAY_SIZE)
+	_boat_view = ColorRect.new()
+	_boat_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boat_view.size = BOAT_DISPLAY_SIZE
+	_boat_view.material = _boat_material
+	add_child(_boat_view)
+
 	camera = Camera2D.new()
 	camera.enabled = false
 	camera.process_callback = Camera2D.CAMERA2D_PROCESS_PHYSICS
@@ -104,6 +124,7 @@ func launch() -> void:
 	_shake_time = 0.0
 	_wake_anchor = Vector2.INF
 	_wake.clear()
+	_update_boat_view()
 	show()
 	camera.enabled = true
 	camera.make_current()
@@ -153,6 +174,7 @@ func advance(delta: float, helm: Vector2) -> void:
 	var shake := _shake_time / HIT_SHAKE_DURATION
 	var wave := (1.0 - shake) * TAU * 2.5
 	camera.offset = (_shake_impulse * cos(wave) + _shake_impulse.orthogonal() * sin(wave) * .32) * shake * shake
+	_update_boat_view()
 	_update_wake(delta, before.distance_to(ship.position) / delta)
 	queue_redraw()
 
@@ -171,12 +193,50 @@ func _hit_shore(impact_speed: float, normal: Vector2) -> void:
 			_shake_impulse = normal * lerpf(1.5, 3.5, force)
 
 
-func _stern_position() -> Vector2:
-	var sector := fposmod(ship.rotation / HEADING_STEP, HEADING_COUNT)
-	var lower := floori(sector)
-	var first: Vector2 = GEOMETRY.STERNS[lower]
-	var second: Vector2 = GEOMETRY.STERNS[(lower + 1) % HEADING_COUNT]
-	return ship.position + first.lerp(second, sector - lower)
+func _update_boat_view() -> void:
+	_boat_view.position = ship.position - BOAT_DISPLAY_SIZE * .5
+	if _visual_yaw == ship.rotation:
+		return
+	_visual_yaw = ship.rotation
+	var sector := ship.rotation / HEADING_STEP
+	var base := floori(sector)
+	var lower := posmod(base, HEADING_COUNT)
+	var upper := (lower + 1) % HEADING_COUNT
+	var previous := posmod(lower - 1, HEADING_COUNT)
+	var following := (upper + 1) % HEADING_COUNT
+	var weight := sector - base
+	var stern_a: Vector2 = GEOMETRY.STERNS[lower]
+	var stern_b: Vector2 = GEOMETRY.STERNS[upper]
+	var bow_a: Vector2 = GEOMETRY.BOWS[lower]
+	var bow_b: Vector2 = GEOMETRY.BOWS[upper]
+	var stern_previous: Vector2 = GEOMETRY.STERNS[previous]
+	var stern_following: Vector2 = GEOMETRY.STERNS[following]
+	var bow_previous: Vector2 = GEOMETRY.BOWS[previous]
+	var bow_following: Vector2 = GEOMETRY.BOWS[following]
+	if _visual_frame != lower:
+		_visual_frame = lower
+		var frame_a := _frame_origin(lower)
+		var frame_b := _frame_origin(upper)
+		var stern_midpoint := stern_a.cubic_interpolate(stern_b, stern_previous, stern_following, .5)
+		var bow_midpoint := bow_a.cubic_interpolate(bow_b, bow_previous, bow_following, .5)
+		_boat_material.set_shader_parameter("frame_origins", Vector4(frame_a.x, frame_a.y, frame_b.x, frame_b.y))
+		_boat_material.set_shader_parameter("first_hull", _hull_line(stern_a, bow_a))
+		_boat_material.set_shader_parameter("second_hull", _hull_line(stern_b, bow_b))
+		_boat_material.set_shader_parameter("midpoint_hull", _hull_line(stern_midpoint, bow_midpoint))
+	# Keep the silhouette and prop wash on the same continuous hull path.
+	_stern_offset = stern_a.cubic_interpolate(stern_b, stern_previous, stern_following, weight)
+	var bow := bow_a.cubic_interpolate(bow_b, bow_previous, bow_following, weight)
+	_boat_material.set_shader_parameter("blended_hull", _hull_line(_stern_offset, bow))
+	_boat_material.set_shader_parameter("heading_weight", weight)
+
+
+func _frame_origin(index: int) -> Vector2:
+	return Vector2(index % 4, floori(float(index) / 4.0)) * FRAME_SIZE
+
+
+func _hull_line(stern: Vector2, bow: Vector2) -> Vector4:
+	var axis := bow - stern
+	return Vector4(stern.x, stern.y, axis.x, axis.y)
 
 
 func _update_wake(delta: float, water_speed: float) -> void:
@@ -187,7 +247,7 @@ func _update_wake(delta: float, water_speed: float) -> void:
 	if water_speed < 23.0 or absf(speed) < 18.0:
 		_wake_anchor = Vector2.INF
 		return
-	_wake_tip = _stern_position()
+	_wake_tip = ship.position + _stern_offset
 	_wake_strength = clampf(water_speed / CRUISE_SPEED, .25, 1.0)
 	if _wake_anchor == Vector2.INF:
 		_wake_anchor = _wake_tip
@@ -217,10 +277,3 @@ func _draw() -> void:
 		_draw_wake_patch(patch.start, patch.end, patch.age, patch.strength, patch.variant)
 	if _wake_anchor != Vector2.INF and _wake_tip.distance_squared_to(_wake_anchor) > 4.0:
 		_draw_wake_patch(_wake_anchor, _wake_tip, 0.0, _wake_strength, _foam_variant)
-	draw_set_transform(Vector2.ZERO)
-	if ship == null:
-		return
-	var heading := posmod(roundi(ship.rotation / HEADING_STEP), HEADING_COUNT)
-	var tile := Vector2(heading % 4, floori(float(heading) / 4.0))
-	var source := Rect2(tile * FRAME_SIZE, FRAME_SIZE)
-	draw_texture_rect_region(BOAT, Rect2(ship.position - FRAME_SIZE * .5, FRAME_SIZE), source)
