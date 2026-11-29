@@ -5,6 +5,7 @@ signal fishing_notice(message: String)
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
 const INVENTORY_ART := preload("res://assets/inventory-art.webp")
+const WAKE_ATLAS := preload("res://assets/fishing-wake.webp")
 const FISH_FIGHT := preload("res://fish_fight.gd")
 const FISHING_BACKPACK := preload("res://fishing_backpack.gd")
 const FISHING_REEL := preload("res://fishing_reel.gd")
@@ -35,6 +36,13 @@ const LAND_DURATION := .54
 const RELEASE_SPLASH_DURATION := WATER_SPLASH.DURATION
 const RIPPLE_LIFETIME := .88
 const RIPPLE_SPACING := 6.0
+const MAX_WAKE_RIPPLES := 20
+const WAKE_FRAME_SIZE := Vector2(80, 40)
+const WAKE_FRAMES_PER_ROW := 16
+const WAKE_TRAIL_ROWS := 2
+const WAKE_CONTACT_ROWS := 3
+const WAKE_CONTACT_FPS := 20.0
+const WAKE_CONTACT_RADIUS := 19.5
 const PERCH_SIZES := [
 	{"length": 20.0, "kg": .24, "run_force": 28.0, "run_speed": 56.0, "run_seconds": .54},
 	{"length": 29.0, "kg": .66, "run_force": 70.0, "run_speed": 92.0, "run_seconds": .90},
@@ -468,6 +476,8 @@ func _update_line_contact() -> void:
 func _record_wake(moving: bool, splash_in_place := false) -> void:
 	var splash_due: bool = splash_in_place and (wake_ripples.is_empty() or wake_ripples.back().z >= .22)
 	if moving and (splash_due or last_ripple == Vector2.INF or last_ripple.distance_to(line_end) >= RIPPLE_SPACING):
+		if wake_ripples.size() >= MAX_WAKE_RIPPLES:
+			wake_ripples.pop_front()
 		wake_ripples.append(Vector3(line_end.x, line_end.y, 0.0))
 		last_ripple = line_end
 
@@ -587,48 +597,24 @@ func _draw() -> void:
 
 
 func _draw_wake() -> void:
+	# The atlas packs two trail variants, followed by the contact loop in both directions.
 	for ripple in wake_ripples:
-		var age := ripple.z / RIPPLE_LIFETIME
-		var opacity := pow(1.0 - age, 1.45)
+		var frame := mini(int(ripple.z / RIPPLE_LIFETIME * WAKE_FRAMES_PER_ROW), WAKE_FRAMES_PER_ROW - 1)
+		var row := int(ripple.x * .19 + ripple.y * .12) % WAKE_TRAIL_ROWS
 		var center := Vector2(ripple.x, ripple.y)
-		var radius := lerpf(7.0, 32.0, pow(age, .76))
-		var phase_offset := ripple.x * .19 + ripple.y * .12
-		_draw_wave_crest(center + Vector2(0, 2), Vector2(radius, radius * .3), Vector2(.06, 3.02),
-			phase_offset, Color(.025, .21, .25, opacity * .66), 2.2)
-		_draw_wave_crest(center, Vector2(radius, radius * .3), Vector2(.12, 2.9),
-			phase_offset, Color(.65, .90, .91, opacity * .92), 1.35)
-		_draw_wave_crest(center, Vector2(radius * .92, radius * .24), Vector2(3.44, 5.88),
-			phase_offset, Color(.31, .68, .75, opacity * .68), 1.0)
-		for bead in 4:
-			var angle := fposmod(phase_offset + float(bead) * 1.49, TAU)
-			var spread := radius * (.61 + bead * .12)
-			var crest := center + Vector2(cos(angle) * spread, sin(angle) * spread * .28)
-			var shimmer := .65 + .35 * sin(elapsed * 14.0 + phase_offset + bead)
-			draw_rect(Rect2(crest.round(), Vector2(2 + bead % 2, 1)), Color(.85, 1.0, .97, opacity * shimmer))
+		var source := Rect2(Vector2(frame, row) * WAKE_FRAME_SIZE, WAKE_FRAME_SIZE)
+		draw_texture_rect_region(WAKE_ATLAS, Rect2(center - WAKE_FRAME_SIZE * .5, WAKE_FRAME_SIZE), source)
 	var running := phase == Phase.REELING and fight.burst_left > 0.0
-	if (phase in [Phase.WAITING, Phase.REELING] and pulling) or running:
-		var wake_center := line_end
-		var edge := Vector2(15.0 + tension * .09, 4.7)
-		draw_set_transform(wake_center, 0.0, Vector2(1.0, .31))
-		draw_circle(Vector2.ZERO, edge.x, Color(.15, .47, .56, .23))
-		draw_set_transform(Vector2.ZERO)
-		_draw_wave_crest(wake_center, edge, Vector2(.2, 2.91), elapsed * 17.0, Color("#c7f6eddb"), 1.65)
-		_draw_wave_crest(wake_center, edge * .73, Vector2(3.46, 6.05), elapsed * 20.0, Color("#5ab7c5b0"), 1.1)
-		_draw_wave_crest(wake_center, edge * 1.17, Vector2(.46, 2.34), elapsed * 12.0, Color("#84cfdb8c"), 1.1)
-		var spray_direction := -cast_direction if running else cast_direction
-		for drop in 5:
-			var arc := fposmod(elapsed * (1.9 + drop * .26) + drop * .31, 1.0)
-			var offset := Vector2(spray_direction * (3.0 + arc * (15.0 + drop * 3.0)), sin(arc * PI) * (-5.0 - drop * 1.9))
-			draw_rect(Rect2((wake_center + offset).round(), Vector2(2, 2 if drop < 2 else 1)), Color(.77, .95, .96, sin(arc * PI) * .86))
-
-
-func _draw_wave_crest(center: Vector2, radius: Vector2, span: Vector2, offset: float, color: Color, width: float) -> void:
-	var points := PackedVector2Array()
-	for vertex in 15:
-		var angle := lerpf(span.x, span.y, float(vertex) / 14.0)
-		var shimmer := sin(angle * 4.0 + offset) * .55
-		points.append(center + Vector2(cos(angle) * radius.x, sin(angle) * radius.y + shimmer))
-	draw_polyline(points, color, width, true)
+	if not running and not (pulling and (phase == Phase.WAITING or phase == Phase.REELING)):
+		return
+	var frame := int(elapsed * WAKE_CONTACT_FPS) % (WAKE_FRAMES_PER_ROW * WAKE_CONTACT_ROWS)
+	var row := WAKE_TRAIL_ROWS + floori(float(frame) / WAKE_FRAMES_PER_ROW)
+	var spray_direction := -cast_direction if running else cast_direction
+	if spray_direction < 0.0:
+		row += WAKE_CONTACT_ROWS
+	var source := Rect2(Vector2(frame % WAKE_FRAMES_PER_ROW, row) * WAKE_FRAME_SIZE, WAKE_FRAME_SIZE)
+	var size := WAKE_FRAME_SIZE * Vector2((15.0 + tension * .09) / WAKE_CONTACT_RADIUS, 1.0)
+	draw_texture_rect_region(WAKE_ATLAS, Rect2(line_end - size * .5, size), source)
 
 
 func _fish_angle() -> float:
