@@ -14,13 +14,13 @@ At full tension the line gives a 1.5-second warning before it snaps. When tensio
 
 Small, medium, and trophy Perch weigh 0.24, 0.66, and 1.45 kg and sell for $14, $18, and $23. The packing reference is [Black Salt Games' DREDGE inventory design walkthrough](https://www.youtube.com/watch?v=m2ksh6rFsYA).
 
-Use G/LB or click Drag to cycle 40%, 60%, and 80% with the rod in hand or the line in the water. A run pays out line only when the fish overcomes the selected drag setting. Trophy fish run as soon as they are hooked, including close to the pier. Reeling during a run adds tension, especially with a rod below the fish's level. Between runs the tension eases when you release the reel. A fish that reaches the bank or gets 20 m away escapes, leaving the float in the water.
+Use G/LB or click the reel to cycle 40%, 60%, and 80% with the rod in hand or the line in the water. The reel's outer arc shows tension. A run pays out line only when the fish overcomes the selected drag setting. Trophy fish run as soon as they are hooked, including close to the pier. Reeling during a run adds tension, especially with a rod below the fish's level. Between runs the tension eases when you release the reel. If the fish reaches the bank or gets 20 m away, the line breaks and the angler can cast again.
 
 Open the demo panel with Tab or the controller's Start button. Use the arrow keys or D-pad to choose a row and E/X to apply it. Rod and animal selection live there, separate from the location, health, and money HUD.
 
 Walk to the left edge of the woods and use E/X to enter Harbor Town. The right edge of town leads back to the woods. The fish market buys fish stored in the backpack. Living wildlife returns to its starting position and heals over the same travel time while you are in town. Toggle crouch with C/L3 to walk slowly and halve the distance at which bears, boars, and snakes notice you. Shots still provoke them.
 
-Open the backpack with I or the controller's Back button. Click a stored item or use E/X on its cell to hold it and free its cells. Use Stow/G to put the held item back. Right-click or use M/LB on a cell to move or drop its contents. Drop/F/B also releases the item in hand when no item is selected. Items splash and sink in the water. On dry ground they can be picked up with the Take action for 30 seconds before they fade. Choose a cell and confirm placement to put the item back in the backpack.
+Open the right-side backpack with I or the controller's Back button. Click an item or move the cursor to select it. Use Equip/E/X to hold it and free its cells. Use Stow/G/Y to put the held item back. Right-click or use Move/M/LB to start moving the selected item. Drop/F/B also releases the item in hand when no item is selected. Items splash and sink in the water. On dry ground they can be picked up with the Take action for 30 seconds before they fade. Choose a cell and confirm placement to put the item back in the backpack.
 
 The starter pistol occupies one cell and the casting rod occupies four cells in a row while packed. Both can be moved or dropped. Pick up and equip dropped gear to use it again.
 

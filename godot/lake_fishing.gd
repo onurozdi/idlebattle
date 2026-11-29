@@ -7,6 +7,7 @@ const FISH_ATLAS := preload("res://assets/lake-fish.webp")
 const INVENTORY_ART := preload("res://assets/inventory-art.webp")
 const FISH_FIGHT := preload("res://fish_fight.gd")
 const FISHING_BACKPACK := preload("res://fishing_backpack.gd")
+const FISHING_REEL := preload("res://fishing_reel.gd")
 const STARTER_GEAR := preload("res://starter_gear.gd")
 const WATER_SPLASH := preload("res://water_splash.gd")
 const CAST_SURFACE_Y := 468.0
@@ -32,8 +33,6 @@ const LAND_DURATION := .54
 const RELEASE_SPLASH_DURATION := WATER_SPLASH.DURATION
 const RIPPLE_LIFETIME := .88
 const RIPPLE_SPACING := 6.0
-const METER_BORDER := Color("#f1c674")
-const METER_ALERT := Color("#ff4848")
 const PERCH_SIZES := [
 	{"length": 20.0, "kg": .24, "run_force": 28.0, "run_speed": 56.0, "run_seconds": .54},
 	{"length": 29.0, "kg": .66, "run_force": 70.0, "run_speed": 92.0, "run_seconds": .90},
@@ -95,16 +94,10 @@ var drag_index := 1
 var ui: CanvasLayer
 var action_button: Button
 var secondary_button: Button
-var rod_label: Label
 var prompt: Label
-var tension_meter: ProgressBar
-var reel_meter: ProgressBar
-var meter_panel: PanelContainer
-var meter_fill: StyleBoxFlat
-var tension_outline: StyleBoxFlat
-var drag_row: PanelContainer
-var drag_button: Button
-var distance_label: Label
+var actions_panel: PanelContainer
+var reel_indicator: FISHING_REEL
+var reel_hud_covered := false
 var backpack: Panel
 
 
@@ -356,7 +349,9 @@ func advance(delta: float) -> void:
 	actor.rod_load = move_toward(actor.rod_load, load, delta * 4.0)
 	if pulling:
 		actor.reel_turn = fposmod(actor.reel_turn + delta * 17.0, TAU)
-	_update_meters()
+	if phase == Phase.REELING:
+		prompt.text = _reel_hint()
+	_update_reel_indicator()
 	queue_redraw()
 
 
@@ -389,7 +384,7 @@ func _reel(delta: float) -> void:
 		if was_overloaded:
 			overload_time += delta
 		if overload_time >= LINE_WARNING_DURATION:
-			_finish("Line snapped")
+			_finish("Line broke")
 			return
 	else:
 		overload_time = 0.0
@@ -412,11 +407,8 @@ func _reel(delta: float) -> void:
 			pull_speed = 0.0
 		progress = fight.move(delta, pull_speed)
 		line_end = fight.surface(LAND_SURFACE_Y)
-		if fight.reaches_shore(OPEN_WATER_LEFT, actor.STAGE_RIGHT):
-			_fish_escaped("Fish escaped · Reached shore")
-			return
-		if fight.distance() >= FISH_FIGHT.MAX_DISTANCE:
-			_fish_escaped("Fish escaped · 20 m")
+		if fight.reaches_shore(OPEN_WATER_LEFT, actor.STAGE_RIGHT) or fight.distance() >= FISH_FIGHT.MAX_DISTANCE:
+			_finish("Line broke")
 			return
 		_record_wake(pulling or running, running)
 	else:
@@ -625,40 +617,29 @@ func _draw_fish() -> void:
 func _make_ui() -> void:
 	ui = CanvasLayer.new()
 	add_child(ui)
-	var header := _panel_row(Vector2(22, 459), Vector2(180, 53))
-	rod_label = Label.new()
-	header.add_child(rod_label)
 	prompt = Label.new()
 	prompt.position = Vector2(204, 84)
 	prompt.add_theme_color_override("font_color", Color("#ffe3b9"))
 	prompt.add_theme_color_override("font_shadow_color", Color("#10141b"))
 	prompt.add_theme_constant_override("shadow_offset_y", 2)
 	ui.add_child(prompt)
-	var actions := _panel_row(Vector2(623, 459), Vector2(315, 53))
+	var actions := _panel_row(Vector2(0, 478), Vector2.ZERO)
+	actions_panel = actions.get_parent()
 	action_button = Button.new()
 	action_button.focus_mode = Control.FOCUS_NONE
-	action_button.custom_minimum_size = Vector2(153, 36)
+	action_button.add_theme_font_size_override("font_size", 12)
+	action_button.custom_minimum_size = Vector2(104, 27)
 	action_button.button_down.connect(set_action_input.bind("button", true))
 	action_button.button_up.connect(set_action_input.bind("button", false))
 	actions.add_child(action_button)
 	secondary_button = _button("Break Line  F / B", secondary_action)
-	secondary_button.custom_minimum_size.x = 124
+	secondary_button.add_theme_font_size_override("font_size", 12)
+	secondary_button.custom_minimum_size = Vector2(104, 27)
 	actions.add_child(secondary_button)
-	var meters := _panel_row(Vector2(623, 106), Vector2(315, 53))
-	meter_panel = meters.get_parent()
-	tension_meter = _add_meter(meters, "Line tension", Color("#e5ad5e"))
-	meter_fill = tension_meter.get_theme_stylebox("fill") as StyleBoxFlat
-	tension_outline = (tension_meter.get_node("Outline") as Panel).get_theme_stylebox("panel") as StyleBoxFlat
-	reel_meter = _add_meter(meters, "Reel progress", Color("#78bda9"))
-	var drag_controls := _panel_row(Vector2(623, 164), Vector2(315, 46))
-	drag_row = drag_controls.get_parent()
-	drag_button = _button("Drag 60%   G / LB", cycle_drag)
-	drag_button.custom_minimum_size.x = 150
-	drag_controls.add_child(drag_button)
-	distance_label = Label.new()
-	distance_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	distance_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	drag_controls.add_child(distance_label)
+	reel_indicator = FISHING_REEL.new()
+	reel_indicator.position = Vector2(781, 87)
+	reel_indicator.pressed.connect(cycle_drag)
+	ui.add_child(reel_indicator)
 	backpack = FISHING_BACKPACK.new()
 	backpack.catch_placed.connect(func(label: String): _finish("%s kept" % label, false))
 	ui.add_child(backpack)
@@ -697,36 +678,6 @@ func _button(label: String, action: Callable) -> Button:
 	return button
 
 
-func _add_meter(row: HBoxContainer, label: String, color: Color) -> ProgressBar:
-	var column := VBoxContainer.new()
-	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(column)
-	var caption := Label.new()
-	caption.text = label
-	column.add_child(caption)
-	var track := Control.new()
-	track.custom_minimum_size = Vector2(128, 13)
-	column.add_child(track)
-	var meter := ProgressBar.new()
-	track.add_child(meter)
-	meter.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	meter.show_percentage = false
-	var fill := StyleBoxFlat.new()
-	fill.bg_color = color
-	meter.add_theme_stylebox_override("fill", fill)
-	var border := StyleBoxFlat.new()
-	border.draw_center = false
-	border.border_color = METER_BORDER
-	border.set_border_width_all(1)
-	var outline := Panel.new()
-	outline.name = "Outline"
-	outline.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	outline.add_theme_stylebox_override("panel", border)
-	meter.add_child(outline)
-	outline.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	return meter
-
-
 func _set_rod(index: int) -> void:
 	var item: Dictionary = backpack.held_item()
 	if phase != Phase.READY or item.get("gear") != STARTER_GEAR.ROD:
@@ -743,27 +694,18 @@ func cycle_drag() -> void:
 	drag_index = int(item.get("drag_index", 1))
 	drag_index = (drag_index + 1) % FISH_FIGHT.DRAG_LIMITS.size()
 	item.drag_index = drag_index
-	_update_drag_controls()
+	_update_reel_indicator()
 
 
 func drag_limit() -> float:
 	return FISH_FIGHT.DRAG_LIMITS[drag_index]
 
 
-func _update_drag_controls() -> void:
-	drag_button.text = "Drag %d%%  G / LB" % drag_limit()
-	distance_label.text = "%d%% · %.1f/20 m" % [roundi(tension), fight.distance() / FISH_FIGHT.METRE]
-
-
 func _refresh_ui() -> void:
-	rod_label.text = "Casting Rod · Lv. %d" % level
 	action_button.disabled = phase not in [Phase.WAITING, Phase.BITE, Phase.REELING, Phase.CAUGHT]
 	secondary_button.disabled = phase not in [Phase.WAITING, Phase.BITE, Phase.REELING, Phase.CAUGHT]
 	secondary_button.text = "Release  F / B" if phase == Phase.CAUGHT else ("Break Line  F / B" if phase == Phase.REELING else "Finish  F / B")
-	meter_panel.visible = phase == Phase.REELING
-	drag_row.visible = phase in [Phase.WAITING, Phase.BITE, Phase.REELING]
-	distance_label.visible = phase == Phase.REELING
-	_update_drag_controls()
+	actions_panel.visible = not action_button.disabled or not secondary_button.disabled
 	match phase:
 		Phase.READY: _set_labels("Cast  E / X", "")
 		Phase.CASTING: _set_labels("Casting…", "")
@@ -780,6 +722,8 @@ func _refresh_ui() -> void:
 func _set_labels(action: String, message: String) -> void:
 	action_button.text = action
 	prompt.text = message
+	actions_panel.reset_size()
+	actions_panel.position.x = (get_viewport_rect().size.x - actions_panel.size.x) * .5
 
 
 func _reel_hint() -> String:
@@ -791,24 +735,17 @@ func _reel_hint() -> String:
 		if fight.payout_speed > 0.0:
 			return "Fish running"
 		return "Fish pulling"
-	return "Fish Lv. %d · Reel in short bursts" % fish.level if fish.level > level else "Hold to reel · Release to ease tension"
+	return "Reel in short bursts"
 
 
-func _update_meters() -> void:
-	if phase == Phase.REELING:
-		tension_meter.value = tension
-		reel_meter.value = progress * 100.0
-		meter_fill.bg_color = Color("#e06a55") if tension >= 75.0 else Color("#e5ad5e")
-		tension_outline.border_color = METER_BORDER
-		var shake := 0.0
-		if tension >= 100.0:
-			meter_fill.bg_color = Color("#ff3737")
-			shake = sin(overload_time * TAU * 16.0) * 4.0
-		elif slack_time >= SLACK_WARNING_DELAY:
-			var warning := slack_time - SLACK_WARNING_DELAY
-			tension_outline.border_color = METER_ALERT.lerp(METER_BORDER, .25 + .25 * cos(warning * TAU * 5.0))
-			shake = sin(warning * TAU * 16.0) * 4.0
-		tension_meter.position.x = shake
-		prompt.text = _reel_hint()
-		if drag_row.visible:
-			_update_drag_controls()
+func _update_reel_indicator() -> void:
+	if not is_instance_valid(actor):
+		return
+	reel_indicator.visible = actor.rod_in_hand and not actor.fallen and not backpack.visible and not reel_hud_covered
+	if not reel_indicator.visible:
+		return
+	var item: Dictionary = backpack.held_item()
+	var setting := drag_limit() if active else float(FISH_FIGHT.DRAG_LIMITS[item.get("drag_index", 1)])
+	var reeling := phase == Phase.REELING
+	reel_indicator.disabled = active and phase not in [Phase.WAITING, Phase.BITE, Phase.REELING]
+	reel_indicator.display(setting, tension if reeling else 0.0, overload_time, slack_time - SLACK_WARNING_DELAY if reeling else -1.0, actor.reel_turn)

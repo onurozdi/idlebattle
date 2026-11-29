@@ -7,9 +7,11 @@ signal held_changed(item: Dictionary)
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
 const STARTER_GEAR := preload("res://starter_gear.gd")
-const GRID_SIZE := Vector2i(5, 3)
-const CELL := 51
-const GRID_ORIGIN := Vector2(76, 107)
+const GRID_SIZE := Vector2i(3, 5)
+const CELL := 46
+const GRID_ORIGIN := Vector2(47, 108)
+const ROD_START_CELL := Vector2i(0, 1)
+const PISTOL_START_CELL := Vector2i(2, 4)
 
 var items: Array[Dictionary] = []
 var held_entry: Dictionary = {}
@@ -19,38 +21,44 @@ var vertical := false
 var moving_index := -1
 var pending_ground := false
 var summary: Label
+var details: Label
 var footprint_label: Label
+var equip_button: Button
+var move_button: Button
 var rotate_button: Button
 var place_button: Button
 var drop_button: Button
 var stow_button: Button
-var held_label: Label
 
 
 func _ready() -> void:
-	position = Vector2(276, 105)
-	size = Vector2(408, 315)
+	position = Vector2(706, 88)
+	size = Vector2(232, 422)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color("#092034f5")
 	style.border_color = Color("#ad8250")
 	style.set_border_width_all(1)
 	add_theme_stylebox_override("panel", style)
-	var title := _label(Vector2(20, 14))
+	var title := _label(Vector2(14, 14))
 	title.text = "Backpack"
 	title.add_theme_color_override("font_color", Color("#ffd698"))
-	_button("Close", Vector2(323, 12), 65, close)
-	stow_button = _button("Stow  G / Y", Vector2(220, 12), 97, stow_held)
-	held_label = _label(Vector2(20, 32))
-	held_label.add_theme_color_override("font_color", Color("#e9c27e"))
-	summary = _label(Vector2(20, 53))
-	footprint_label = _label(Vector2(20, 76))
+	_button("Close", Vector2(160, 10), 58, close)
+	summary = _label(Vector2(14, 43))
+	details = _label(Vector2(14, 63))
+	details.add_theme_font_size_override("font_size", 13)
+	details.add_theme_color_override("font_color", Color("#b7d2dc"))
+	footprint_label = _label(Vector2(14, 84))
+	footprint_label.add_theme_font_size_override("font_size", 12)
 	footprint_label.add_theme_color_override("font_color", Color("#b7d2dc"))
-	rotate_button = _button("Rotate  R / RB", Vector2(20, 274), 124, rotate)
-	place_button = _button("Place  E / X", Vector2(152, 274), 120, confirm)
-	drop_button = _button("Drop  F / B", Vector2(280, 274), 108, drop_selection)
+	equip_button = _button("Equip  E / X", Vector2(14, 350), 98, use_selected)
+	move_button = _button("Move  M / LB", Vector2(120, 350), 98, select_for_move)
+	place_button = _button("Place  E / X", Vector2(14, 350), 98, confirm)
+	rotate_button = _button("Rotate  R / RB", Vector2(120, 350), 98, rotate)
+	stow_button = _button("Stow  G / Y", Vector2(14, 385), 98, stow_held)
+	drop_button = _button("Drop  F / B", Vector2(120, 385), 98, drop_selection)
 	items.assign([
-		{"fish": STARTER_GEAR.casting_rod(1), "cell": Vector2i(0, GRID_SIZE.y - 1), "vertical": false},
-		{"fish": STARTER_GEAR.pistol(), "cell": Vector2i(GRID_SIZE.x - 1, GRID_SIZE.y - 1), "vertical": false},
+		{"fish": STARTER_GEAR.casting_rod(1), "cell": ROD_START_CELL, "vertical": true},
+		{"fish": STARTER_GEAR.pistol(), "cell": PISTOL_START_CELL, "vertical": false},
 	])
 	_refresh()
 	hide()
@@ -126,20 +134,19 @@ func equip_gear(kind: String) -> bool:
 
 
 func _equip_at(cell: Vector2i) -> bool:
-	for index in items.size():
-		var entry := items[index]
-		if not _entry_tiles(entry).has(cell):
-			continue
-		items.remove_at(index)
-		if not held_entry.is_empty() and not _store_entry(held_entry):
-			items.insert(index, entry)
-			footprint_label.text = "No room to stow the item in hand"
-			return false
-		held_entry = entry
-		_refresh()
-		held_changed.emit(held_item())
-		return true
-	return false
+	var index := _index_at(cell)
+	if index < 0:
+		return false
+	var entry := items[index]
+	items.remove_at(index)
+	if not held_entry.is_empty() and not _store_entry(held_entry):
+		items.insert(index, entry)
+		footprint_label.text = "No room to stow the held item"
+		return false
+	held_entry = entry
+	_refresh()
+	held_changed.emit(held_item())
+	return true
 
 
 func stow_held() -> bool:
@@ -218,26 +225,41 @@ func _fits(item: Dictionary, cell: Vector2i, rotated: bool, omit := -1) -> bool:
 
 
 func _pick_up(cell: Vector2i) -> void:
-	for index in items.size():
+	var index := _index_at(cell)
+	if index >= 0:
 		var entry := items[index]
-		if _entry_tiles(entry).has(cell):
-			pending = entry.fish
-			cursor = entry.cell
-			vertical = entry.vertical
-			moving_index = index
-			break
+		pending = entry.fish
+		cursor = entry.cell
+		vertical = entry.vertical
+		moving_index = index
 	_refresh()
 
 
+func _index_at(cell: Vector2i) -> int:
+	for index in items.size():
+		if _entry_tiles(items[index]).has(cell):
+			return index
+	return -1
+
+
 func drop_selection() -> void:
-	if pending.is_empty() and not held_entry.is_empty():
-		var held := held_item()
-		held_entry = {}
-		close()
-		held_changed.emit({})
-		item_dropped.emit(held, false)
+	if pending.is_empty():
+		var index := _index_at(cursor)
+		if index >= 0:
+			var selected: Dictionary = items[index].fish
+			items.remove_at(index)
+			close()
+			item_dropped.emit(selected, false)
+		elif not held_entry.is_empty():
+			var held := held_item()
+			held_entry = {}
+			close()
+			held_changed.emit({})
+			item_dropped.emit(held, false)
+		else:
+			close()
 		return
-	if pending.is_empty() or pending_ground:
+	if pending_ground:
 		close()
 		return
 	var item := pending
@@ -325,6 +347,7 @@ func _button(label: String, at: Vector2, width: float, action: Callable) -> Butt
 	button.text = label
 	button.position = at
 	button.custom_minimum_size = Vector2(width, 29)
+	button.add_theme_font_size_override("font_size", 12)
 	button.focus_mode = Control.FOCUS_NONE
 	button.pressed.connect(action)
 	add_child(button)
@@ -334,24 +357,26 @@ func _button(label: String, at: Vector2, width: float, action: Callable) -> Butt
 func _refresh() -> void:
 	var placing := not pending.is_empty()
 	var fits := can_place()
-	rotate_button.disabled = not placing
+	var index := -1 if placing else _index_at(cursor)
+	var item: Dictionary = pending if placing else (items[index].fish if index >= 0 else {})
+	equip_button.visible = not placing
+	move_button.visible = not placing
+	equip_button.disabled = index < 0
+	move_button.disabled = index < 0
+	rotate_button.visible = placing
+	place_button.visible = placing
 	place_button.disabled = not fits
-	drop_button.disabled = not placing and held_entry.is_empty()
+	drop_button.disabled = not placing and index < 0 and held_entry.is_empty()
 	stow_button.disabled = held_entry.is_empty() or placing
-	held_label.text = "In hand · %s" % held_item().label if not held_entry.is_empty() else ""
-	if placing:
-		if pending.has("kg"):
-			summary.text = "%s · %s Lv. %d · %.2f kg · $%d" % [pending.label, pending.size_label, pending.level, pending.kg, pending.price]
-		else:
-			summary.text = pending.label
-		var cells := footprint()
-		var status := "Select a cell, then Place" if fits else "Doesn't fit here"
-		var unit := "cell" if pending.cells == 1 else "cells"
-		footprint_label.text = "%d × %d · %d %s · %s" % [cells.x, cells.y, pending.cells, unit, status]
-		footprint_label.modulate = Color.WHITE if fits else Color("#ff9788")
-	else:
-		summary.text = "Click to equip · Right-click to move or drop" if not items.is_empty() else "Empty backpack"
-		footprint_label.text = ""
+	summary.text = item.label if not item.is_empty() else ("Empty backpack" if items.is_empty() else "Select an item")
+	details.text = "%s Lv. %d · %.2f kg · $%d" % [item.size_label, item.level, item.kg, item.price] if item.has("kg") else ""
+	footprint_label.text = ""
+	if not item.is_empty():
+		var unit := "cell" if item.cells == 1 else "cells"
+		footprint_label.text = "%d %s" % [item.cells, unit]
+		if placing and not fits:
+			footprint_label.text += " · Doesn't fit here"
+	footprint_label.modulate = Color("#ff9788") if placing and not fits else Color.WHITE
 	queue_redraw()
 
 
@@ -368,7 +393,6 @@ func _gui_input(event: InputEvent) -> void:
 			_pick_up(cell)
 		else:
 			_refresh()
-			_equip_at(cell)
 	else:
 		_refresh()
 	accept_event()
@@ -378,6 +402,10 @@ func _draw() -> void:
 	var candidate := Rect2i(cursor, footprint())
 	var fits := can_place()
 	var used := _occupied(moving_index)
+	var selected_index := _index_at(cursor) if pending.is_empty() else -1
+	var selected: Array[Vector2i] = []
+	if selected_index >= 0:
+		selected = _entry_tiles(items[selected_index])
 	var preview: Array[Vector2i] = []
 	if not pending.is_empty():
 		preview = _tiles(pending, cursor, vertical)
@@ -390,10 +418,10 @@ func _draw() -> void:
 				color = Color("#23516a")
 			if preview.has(at):
 				color = Color("#327057") if fits else Color("#843e45")
-			elif at == cursor and pending.is_empty():
+			elif selected.has(at) or (at == cursor and pending.is_empty()):
 				color = color.lightened(.18)
 			draw_rect(tile, color)
-			draw_rect(tile, Color("#50788d"), false)
+			draw_rect(tile, Color("#e0b36b") if selected.has(at) else Color("#50788d"), false)
 	for index in items.size():
 		if index != moving_index:
 			var entry := items[index]
@@ -403,7 +431,7 @@ func _draw() -> void:
 		if Rect2i(Vector2i.ZERO, GRID_SIZE).encloses(candidate):
 			_draw_icon(pending, candidate, vertical, Color(1, 1, 1, .8) if fits else Color(1, .5, .5, .72))
 		else:
-			_draw_item_icon(pending, Vector2(39, 138), Vector2(47, 42), false, Color(1, .68, .56))
+			_draw_item_icon(pending, Vector2(24, 130), Vector2(38, 38), false, Color(1, .68, .56))
 
 
 func _draw_icon(fish: Dictionary, bounds: Rect2i, rotated: bool, tint: Color) -> void:
