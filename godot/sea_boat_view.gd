@@ -1,6 +1,7 @@
 extends Node2D
 
 const MODEL := preload("res://assets/sea-workboat.glb")
+const CRANE := preload("res://assets/deck-crane.glb")
 const TEXTURE_SIZE := 152
 const CAMERA_AT := Vector3(0.0, 200.0, 188.0)
 const STERN_DISTANCE := 52.0
@@ -21,6 +22,9 @@ func _ready() -> void:
 
 	_boat = MODEL.instantiate()
 	_viewport.add_child(_boat)
+	var crane: Node3D = CRANE.instantiate()
+	crane.position = Vector3(-15.2, 9.5, 0.0)
+	_boat.add_child(crane)
 	var camera := Camera3D.new()
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	camera.size = TEXTURE_SIZE
