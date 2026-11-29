@@ -919,10 +919,35 @@ func _check_lake_fishing() -> String:
 			return "Reeling did not produce ripples on the surface."
 		if outcome == "snap":
 			fishing.tension = 99.9
+			var overloaded_progress: float = fishing.progress
 			_advance_fishing(dt)
+			if fishing.phase != LAKE_FISHING.Phase.REELING or fishing.tension_meter.value != 100.0 \
+					or fishing.meter_fill.bg_color != Color("#ff3737") or not fishing.prompt.text.contains("Release"):
+				return "Maximum tension must show a full red warning before the line snaps."
+			_advance_fishing(dt)
+			if absf(fishing.tension_meter.position.x) < 1.0:
+				return "The tension bar must shake during the overload warning."
+			for tick in ceili(1.4 * ticks):
+				_advance_fishing(dt)
+			if fishing.phase != LAKE_FISHING.Phase.REELING or not is_equal_approx(fishing.progress, overloaded_progress):
+				return "A loaded line must leave time to react without landing the fish."
+			fishing.set_action_input("test", false)
+			_advance_fishing(dt)
+			if fishing.phase != LAKE_FISHING.Phase.REELING or fishing.tension >= 100.0 \
+					or fishing.tension_meter.position.x != 0.0 or fishing.prompt.text.contains("under strain"):
+				return "Releasing the reel must relieve the line and stop the warning."
+			fishing.set_action_input("test", true)
+			fishing.tension = 99.9
+			_advance_fishing(dt)
+			for tick in ceili(1.45 * ticks):
+				_advance_fishing(dt)
+			if fishing.phase != LAKE_FISHING.Phase.REELING:
+				return "A second overload must start a fresh warning."
+			for tick in ceili(.1 * ticks):
+				_advance_fishing(dt)
 			fishing.set_action_input("test", false)
 			if fishing.phase != LAKE_FISHING.Phase.READY or not fishing.prompt.text.contains("snapped"):
-				return "The line did not snap at maximum tension."
+				return "The line did not snap after 1.5 seconds at maximum tension."
 			continue
 		for tick in 5 * ticks:
 			_advance_fishing(dt)

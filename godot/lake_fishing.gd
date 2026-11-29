@@ -16,6 +16,7 @@ const LIFTED_FISH_SCALE := 1.12
 const LINE_RELEASE := .49
 const HOOK_WINDOW := 1.1
 const HOOK_DURATION := .32
+const LINE_OVERLOAD_LIMIT := 1.5
 const LAND_DURATION := .54
 const RIPPLE_LIFETIME := .88
 const RIPPLE_SPACING := 6.0
@@ -45,6 +46,7 @@ var held: Dictionary = {}
 var pulse := 0.0
 var progress := 0.0
 var tension := 0.0
+var overload_time := 0.0
 var pulling := false
 var cast_direction := 1.0
 var cast_point := Vector2.ZERO
@@ -267,8 +269,18 @@ func _reel(delta: float) -> void:
 	var surge := maxf(0.0, sin(time * 3.0)) * 13.0
 	var pull_load := (19.0 + surge + resistance * 25.0) * (1.0 + shortage * 1.25) * (1.0 - advantage * .18)
 	var load_rate := pull_load if pulling else -34.0 + surge * .4 - advantage * 4.0
+	var was_overloaded := tension >= 100.0
 	tension = clampf(tension + delta * load_rate, 0.0, 100.0)
-	if pulling:
+	if tension >= 100.0:
+		pulse = 0.0
+		if was_overloaded:
+			overload_time += delta
+		if overload_time >= LINE_OVERLOAD_LIMIT:
+			_reset_line("Line snapped · Cast again")
+			return
+	else:
+		overload_time = 0.0
+	if pulling and tension < 100.0:
 		var pull_speed := (.34 - resistance * .15) * (1.0 - shortage * .24) * (1.0 + advantage * .22)
 		progress = minf(progress + delta * pull_speed, 1.0)
 	var surface := cast_point.lerp(landing_point, progress)
@@ -276,9 +288,7 @@ func _reel(delta: float) -> void:
 	if pulling and (last_ripple == Vector2.INF or last_ripple.distance_to(surface) >= RIPPLE_SPACING):
 		wake_ripples.append(Vector3(surface.x, surface.y, 0.0))
 		last_ripple = surface
-	if tension >= 100.0:
-		_reset_line("Line snapped · Cast again")
-	elif progress >= 1.0:
+	if progress >= 1.0:
 		splash = .32
 		previous_tip = actor.rod.line_tip()
 		previous_tip_speed = Vector2.ZERO
@@ -329,6 +339,7 @@ func _reset_line(message := "") -> void:
 	fish = {}
 	progress = 0.0
 	tension = 12.0
+	overload_time = 0.0
 	pulse = 0.0
 	wake_ripples.clear()
 	last_ripple = Vector2.INF
@@ -505,13 +516,16 @@ func _add_meter(row: HBoxContainer, label: String, color: Color) -> ProgressBar:
 	var caption := Label.new()
 	caption.text = label
 	column.add_child(caption)
+	var track := Control.new()
+	track.custom_minimum_size = Vector2(128, 9)
+	column.add_child(track)
 	var meter := ProgressBar.new()
-	meter.custom_minimum_size = Vector2(128, 9)
+	track.add_child(meter)
+	meter.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	meter.show_percentage = false
 	var fill := StyleBoxFlat.new()
 	fill.bg_color = color
 	meter.add_theme_stylebox_override("fill", fill)
-	column.add_child(meter)
 	return meter
 
 
@@ -533,9 +547,7 @@ func _refresh_ui() -> void:
 		Phase.WAITING: _set_labels("Wait", "Watching the float")
 		Phase.BITE: _set_labels("Set Hook  E / X", "Bite!")
 		Phase.SETTING: _set_labels("Hooked", "")
-		Phase.REELING:
-			var hint := "Fish Lv. %d · Reel in short bursts" % fish.level if fish.level > level else "Hold to reel · Release to ease tension"
-			_set_labels("Reel In  E / X", hint)
+		Phase.REELING: _set_labels("Reel In  E / X", _reel_hint())
 		Phase.LANDING: _set_labels("Landing…", "")
 		Phase.CAUGHT: _set_labels("Keep  E / X", _catch_summary())
 		Phase.RELEASING: _set_labels("Releasing…", "")
@@ -546,8 +558,20 @@ func _set_labels(action: String, message: String) -> void:
 	prompt.text = message
 
 
+func _reel_hint() -> String:
+	if tension >= 100.0:
+		return "Line under strain · Release to ease tension!"
+	return "Fish Lv. %d · Reel in short bursts" % fish.level if fish.level > level else "Hold to reel · Release to ease tension"
+
+
 func _update_meters() -> void:
 	if phase == Phase.REELING:
 		tension_meter.value = tension
 		reel_meter.value = progress * 100.0
 		meter_fill.bg_color = Color("#e06a55") if tension >= 75.0 else Color("#e5ad5e")
+		if tension >= 100.0:
+			meter_fill.bg_color = Color("#ff3737")
+			tension_meter.position.x = sin(overload_time * TAU * 16.0) * 4.0
+		else:
+			tension_meter.position.x = 0.0
+		prompt.text = _reel_hint()
