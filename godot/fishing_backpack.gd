@@ -5,6 +5,7 @@ signal ground_placed
 signal item_dropped(item: Dictionary, from_catch: bool)
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
+const STARTER_GEAR := preload("res://starter_gear.gd")
 const GRID_SIZE := Vector2i(5, 3)
 const CELL := 51
 const GRID_ORIGIN := Vector2(76, 107)
@@ -40,6 +41,10 @@ func _ready() -> void:
 	rotate_button = _button("Rotate  R / RB", Vector2(20, 274), 124, rotate)
 	place_button = _button("Place  E / X", Vector2(152, 274), 120, confirm)
 	drop_button = _button("Drop  F / B", Vector2(280, 274), 108, drop_selection)
+	items.assign([
+		{"fish": STARTER_GEAR.casting_rod(1), "cell": Vector2i(0, GRID_SIZE.y - 1), "vertical": false},
+		{"fish": STARTER_GEAR.pistol(), "cell": Vector2i(GRID_SIZE.x - 1, GRID_SIZE.y - 1), "vertical": false},
+	])
 	_refresh()
 	hide()
 
@@ -110,7 +115,7 @@ func confirm() -> void:
 func footprint() -> Vector2i:
 	if pending.is_empty():
 		return Vector2i.ZERO
-	return _fish_size(pending, vertical)
+	return _item_size(pending, vertical)
 
 
 func can_place() -> bool:
@@ -157,6 +162,13 @@ func fish_sale_value() -> int:
 	return value
 
 
+func gear_item(kind: String) -> Dictionary:
+	for entry in items:
+		if entry.fish.get("gear") == kind:
+			return entry.fish
+	return {}
+
+
 func sell_fish() -> int:
 	var value := fish_sale_value()
 	for index in range(items.size() - 1, -1, -1):
@@ -166,12 +178,12 @@ func sell_fish() -> int:
 	return value
 
 
-func _fish_size(fish: Dictionary, rotated: bool) -> Vector2i:
-	return Vector2i(1, fish.cells) if rotated else Vector2i(fish.cells, 1)
+func _item_size(item: Dictionary, rotated: bool) -> Vector2i:
+	return Vector2i(1, item.cells) if rotated else Vector2i(item.cells, 1)
 
 
 func _item_rect(entry: Dictionary) -> Rect2i:
-	return Rect2i(entry.cell, _fish_size(entry.fish, entry.vertical))
+	return Rect2i(entry.cell, _item_size(entry.fish, entry.vertical))
 
 
 func _label(at: Vector2) -> Label:

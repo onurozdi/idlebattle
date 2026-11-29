@@ -4,6 +4,7 @@ signal leave_requested
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
 const FISHING_BACKPACK := preload("res://fishing_backpack.gd")
+const STARTER_GEAR := preload("res://starter_gear.gd")
 const WATER_SPLASH := preload("res://water_splash.gd")
 const CAST_SURFACE_Y := 468.0
 const LAND_SURFACE_Y := 449.0
@@ -99,6 +100,8 @@ func enter(angler: Node2D) -> void:
 	active = true
 	actor.move_speed = 0.0
 	actor.fishing_stance = true
+	level = int(backpack.gear_item(STARTER_GEAR.ROD).get("level", 1))
+	rod_picker.select(level - 1)
 	actor.rod.set_level(level)
 	release_splash_age = RELEASE_SPLASH_DURATION
 	_reset_line()
@@ -572,9 +575,13 @@ func _add_meter(row: HBoxContainer, label: String, color: Color) -> ProgressBar:
 
 
 func _set_rod(index: int) -> void:
-	if phase == Phase.READY:
-		level = index + 1
-		actor.rod.set_level(level)
+	var item: Dictionary = backpack.gear_item(STARTER_GEAR.ROD)
+	if phase != Phase.READY or item.is_empty():
+		return
+	level = index + 1
+	item.merge(STARTER_GEAR.casting_rod(level), true)
+	rod_picker.select(index)
+	actor.rod.set_level(level)
 
 
 func _refresh_ui() -> void:
