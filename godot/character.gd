@@ -95,6 +95,7 @@ const STAGE_WIDTH := 1440.0
 const STAGE_LEFT := 32.0
 const STAGE_RIGHT := STAGE_WIDTH - 33.0
 var anchor_x := START_X
+var ragdoll_right_edge := STAGE_WIDTH
 var walking_surface: Callable
 var _surface_grade := 0.0
 var move_speed := 0.0
@@ -763,7 +764,7 @@ func _blend_fall_rest(delta: float) -> void:
 	var floor_y := global_position.y + GROUND + rest_floor_offset * (1.0 - blend)
 	var bounds := _ragdoll_bounds()
 	var correction := Vector2(
-		maxf(0.0, global_position.x - bounds.position.x) + minf(0.0, global_position.x + STAGE_WIDTH - bounds.end.x),
+		maxf(0.0, global_position.x - bounds.position.x) + minf(0.0, global_position.x + ragdoll_right_edge - bounds.end.x),
 		floor_y - bounds.end.y)
 	for body: RigidBody2D in parts.values():
 		body.global_position += correction

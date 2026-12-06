@@ -15,10 +15,10 @@ const REVERSE_THRUST_RATIO := .67
 const THROTTLE_RESPONSE := 2.25
 const NEUTRAL_RESPONSE := 3.6
 const COUNTER_THRUST_RESPONSE := 4.7
-const STEERING_RESPONSE := 6.0
-const YAW_RESPONSE := 4.2
+const STEERING_RESPONSE := 7.0
+const YAW_RESPONSE := 5.4
 const SIDE_DRAG := 2.75
-const MAX_OUTBOARD_ANGLE := .24
+const MAX_OUTBOARD_ANGLE := .39
 const IMPACT_SPEED_MIN := 11.0
 const MOOR_RANGE := 94.0
 const WAKE_LIFETIME := 1.05
@@ -184,7 +184,7 @@ func _integrate_motion(delta: float, helm: Vector2) -> void:
 
 	var cruise := top_speed()
 	# Both the prop wash and water moving along the hull help turn the boat.
-	var desired_yaw := _steering * (.44 * _motor_throttle + .62 * clampf(speed / cruise, -1.0, 1.0))
+	var desired_yaw := _steering * (.76 * _motor_throttle + .73 * clampf(speed / cruise, -1.0, 1.0))
 	_yaw_rate = lerpf(_yaw_rate, desired_yaw, 1.0 - exp(-YAW_RESPONSE * delta))
 	if absf(_yaw_rate) < .001 and absf(desired_yaw) < .001:
 		_yaw_rate = 0.0

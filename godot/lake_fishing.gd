@@ -15,6 +15,7 @@ const WATER_SPLASH := preload("res://water_splash.gd")
 const CAST_SURFACE_Y := 468.0
 const LAND_SURFACE_Y := 449.0
 const OPEN_WATER_LEFT := 500.0
+const OPEN_WATER_RIGHT := 1650.0
 const CAST_RANGE := 294.0
 const CAST_HOLD_LIMIT := 5.0
 const CAST_ARC_HEIGHT := 76.0
@@ -151,7 +152,7 @@ func _release_cast() -> void:
 	cast_source = null
 	actor.cast_winding_up = false
 	var end_x: float = cast_start_x + cast_direction * CAST_RANGE * (1.0 + actor.cast_drawback)
-	valid_cast = can_cast_into_water and minf(cast_start_x, end_x) > OPEN_WATER_LEFT and maxf(cast_start_x, end_x) < actor.STAGE_RIGHT
+	valid_cast = can_cast_into_water and minf(cast_start_x, end_x) > OPEN_WATER_LEFT and maxf(cast_start_x, end_x) < OPEN_WATER_RIGHT
 	cast_point = Vector2(end_x, CAST_SURFACE_Y if valid_cast else actor.GROUND)
 	landing_point = Vector2(cast_start_x + cast_direction * LAND_NEAR, LAND_SURFACE_Y)
 
@@ -449,7 +450,7 @@ func _reel(delta: float) -> void:
 			pull_speed = 0.0
 		progress = fight.move(delta, pull_speed)
 		line_end = fight.surface(LAND_SURFACE_Y)
-		if fight.reaches_shore(OPEN_WATER_LEFT, actor.STAGE_RIGHT) or fight.distance() >= FISH_FIGHT.MAX_DISTANCE:
+		if fight.reaches_shore(OPEN_WATER_LEFT, OPEN_WATER_RIGHT) or fight.distance() >= FISH_FIGHT.MAX_DISTANCE:
 			_finish("Line broke")
 			return
 		_record_wake(pulling or running, running)
@@ -494,7 +495,7 @@ func _payout_speed(limit: float) -> float:
 func _fish_escaped(message: String) -> void:
 	if fish.has("run_force"):
 		fight.at = fight.angler + (fight.at - fight.angler).limit_length(FISH_FIGHT.MAX_DISTANCE - 2.0)
-		fight.at.x = clampf(fight.at.x, OPEN_WATER_LEFT + 2.0, actor.STAGE_RIGHT - 2.0)
+		fight.at.x = clampf(fight.at.x, OPEN_WATER_LEFT + 2.0, OPEN_WATER_RIGHT - 2.0)
 		fight.at.y = maxf(fight.at.y, 2.0)
 		cast_point = fight.surface(LAND_SURFACE_Y)
 		cast_offshore = fight.at.y

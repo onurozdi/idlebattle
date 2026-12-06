@@ -9,13 +9,16 @@ const BOAR := preload("res://boar.gd")
 const SHOT_RANGE := preload("res://shot_range.gd")
 const LAKE_FISHING := preload("res://lake_fishing.gd")
 const DROPPED_ITEMS := preload("res://dropped_items.gd")
-const LAKE_PATH := "res://assets/lake.webp"
+const LAKE_PATH := "res://assets/lake-woods.webp"
 const TOWN_PATH := "res://assets/town-waterfront-skiff.webp"
 const OPEN_SEAS := preload("res://open_seas.gd")
 const HELM_STICK := preload("res://helm_stick.gd")
 const DECK_Y := 378.0
 const HITS_PER_LEVEL := 4
 const STAGE_WIDTH := CHARACTER.STAGE_WIDTH
+const WOODS_WIDTH := STAGE_WIDTH * 2.0
+const WOODS_RIGHT := WOODS_WIDTH - 33.0
+const PIER_END_X := 1712.0
 const VIEW_ZOOM := .85
 const HALF_VIEW := 480.0 / VIEW_ZOOM
 const PISTOL_INTERVAL := .24
@@ -91,9 +94,9 @@ var fire_pending := false
 var shot_cooldown := 0.0
 var rifle_burst_shots := 0
 var deck_blocks := [
-	Rect2(0, DECK_Y, STAGE_WIDTH, 162),
+	Rect2(0, DECK_Y, WOODS_WIDTH, 162),
 	Rect2(-20, 205, 20, 260),
-	Rect2(STAGE_WIDTH, 205, 20, 260),
+	Rect2(WOODS_WIDTH, 205, 20, 260),
 ]
 var status: Label
 var skill_status: Label
@@ -112,6 +115,7 @@ func _ready() -> void:
 		add_child(platform)
 
 	actor = CHARACTER.new()
+	actor.ragdoll_right_edge = WOODS_WIDTH
 	add_child(actor)
 	camera = Camera2D.new()
 	camera.zoom = Vector2.ONE * VIEW_ZOOM
@@ -141,6 +145,7 @@ func _ready() -> void:
 		drops.horizontal_limits = Vector2(CHARACTER.STAGE_LEFT, CHARACTER.STAGE_RIGHT)
 		add_child(drops)
 	town_drops.horizontal_limits.x = BOAT_WALK_LIMIT
+	woods_drops.horizontal_limits.y = WOODS_RIGHT
 	town_drops.walking_surface = _harbor_floor_y
 	town_drops.hide()
 	var dock_layer := CanvasLayer.new()
@@ -248,7 +253,8 @@ func _physics_process(delta: float) -> void:
 func _follow_camera(delta: float) -> void:
 	var camera_left := WATERFRONT_LEFT + HALF_VIEW if in_town else HALF_VIEW
 	var look_ahead: float = actor.facing * 180.0 if in_town else 180.0
-	var target_x := clampf(actor.anchor_x + look_ahead, camera_left, STAGE_WIDTH - HALF_VIEW)
+	var width := STAGE_WIDTH if in_town else WOODS_WIDTH
+	var target_x := clampf(actor.anchor_x + look_ahead, camera_left, width - HALF_VIEW)
 	if fishing.backpack.visible:
 		target_x = maxf(target_x, _inventory_safe_camera_x())
 	camera.position.x = move_toward(camera.position.x, target_x, delta * 335.0)
@@ -347,7 +353,7 @@ func _advance_fishing(delta: float) -> void:
 
 func _advance_combatants(delta: float, movement: float) -> void:
 	var left := CHARACTER.STAGE_LEFT
-	var right := CHARACTER.STAGE_RIGHT
+	var right := WOODS_RIGHT
 	var blocks_player := target == Target.BEAR or target == Target.BOAR
 	animal.detection_scale = .5 if actor.crouching else 1.0
 	if target != Target.DEER:
@@ -587,7 +593,8 @@ func _drop_item(item: Dictionary, from_catch: bool) -> void:
 	if from_catch:
 		fishing.secondary_action()
 		return
-	var over_water: bool = not in_town and (fishing.active or actor.anchor_x >= LAKE_FISHING.OPEN_WATER_LEFT)
+	var over_water: bool = not in_town and (fishing.active or (
+		actor.anchor_x >= LAKE_FISHING.OPEN_WATER_LEFT and actor.anchor_x < LAKE_FISHING.OPEN_WATER_RIGHT))
 	var at: Vector2 = actor.parts.hand.global_position
 	var surface := LAKE_FISHING.LAND_SURFACE_Y if over_water else _room_floor_y(at.x)
 	_room_drops().throw_item(item, at, actor.facing, surface, over_water)
@@ -1181,15 +1188,15 @@ func _draw() -> void:
 	if in_town:
 		draw_texture_rect(_town_art, Rect2(Vector2(WATERFRONT_LEFT, -51.0), _town_art.get_size()), false)
 		return
-	draw_texture_rect(_lake_art, Rect2(0, -51, STAGE_WIDTH, 642), false)
-	var deck: Rect2 = deck_blocks[0]
-	for x in range(18, int(STAGE_WIDTH), 92):
+	draw_texture_rect(_lake_art, Rect2(0, -51, WOODS_WIDTH, 642), false)
+	var deck := Rect2(0.0, DECK_Y, PIER_END_X, 24.0)
+	for x in range(18, int(PIER_END_X), 92):
 		draw_rect(Rect2(x, DECK_Y, 10, 76), Color("#4b3429"))
 		draw_rect(Rect2(x + 2, DECK_Y, 3, 75), Color("#8e6242"))
 	draw_rect(Rect2(deck.position, Vector2(deck.size.x, 24)), Color("#4e352a"))
 	draw_rect(Rect2(deck.position, Vector2(deck.size.x, 10)), Color("#b8814f"))
 	draw_line(deck.position, deck.position + Vector2(deck.size.x, 0), Color("#eac78b"), 2)
-	for x in range(11, int(STAGE_WIDTH) - 2, 25):
+	for x in range(11, int(PIER_END_X) - 2, 25):
 		draw_line(Vector2(x, DECK_Y + 2), Vector2(x, DECK_Y + 9), Color("#6e492f"))
 	if actor != null and not actor.fallen and actor.weapon.visible:
 		var at := aim_point.round()
@@ -1869,10 +1876,10 @@ func _check_lake_fishing() -> String:
 	_command("drag")
 	_command("drag")
 	var gear_count: int = fishing.backpack.items.size()
-	for position: float in [CHARACTER.START_X, 664.0, CHARACTER.STAGE_RIGHT - 15.0]:
+	for position: float in [CHARACTER.START_X, 664.0, 1545.0, PIER_END_X + 110.0]:
 		actor.anchor_x = position
 		actor.facing = 1.0 if position < 1000.0 else -1.0
-		camera.position.x = clampf(position + 180.0, HALF_VIEW, STAGE_WIDTH - HALF_VIEW)
+		camera.position.x = clampf(position + 180.0, HALF_VIEW, WOODS_WIDTH - HALF_VIEW)
 		var original_camera := camera.position
 		_command("cast")
 		if not fishing.active or actor.fishing_stance or actor.cast_time < 0.0 or actor.weapon.visible:
@@ -1882,7 +1889,7 @@ func _check_lake_fishing() -> String:
 		for tick in ticks:
 			if fishing.active:
 				_advance_fishing(dt)
-		if position < LAKE_FISHING.OPEN_WATER_LEFT:
+		if position < LAKE_FISHING.OPEN_WATER_LEFT or position > LAKE_FISHING.OPEN_WATER_RIGHT:
 			if fishing.active or actor.fishing_stance or not actor.rod_in_hand or fishing_notice.text != "No fishing spot":
 				return "A dry cast must show a brief warning and return the rod to hand."
 			continue
