@@ -261,6 +261,7 @@ func _physics_process(delta: float) -> void:
 		_fire()
 	shot_range.advance(delta)
 	if in_cave:
+		camera.force_update_scroll()
 		cave.update_lighting()
 	_update_ammo()
 	_update_world_action()

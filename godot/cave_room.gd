@@ -18,6 +18,7 @@ const LAMP_REACH := [0.0, 252.0, 348.0, 460.0]
 const FLASH_TIME := .075
 const FLASH_RADIUS := 141.0
 const DIG_GLIMPSE := preload("res://world_units.gd").METRE * .90
+const SILHOUETTE_SIZE := Vector2i(192, 176)
 const DIG_TIMES := [0.0, 3.2, 2.3, 1.4]
 const JUMP_SPEED := 515.0
 const GRAVITY := 1150.0
@@ -38,6 +39,9 @@ var actor: Node2D
 var art: Texture2D
 var shade: ColorRect
 var light: ShaderMaterial
+var silhouette_view: SubViewport
+var silhouette_sources: Array[Sprite2D] = []
+var silhouette_parts: Array[Sprite2D] = []
 var feet_y := 0.0
 var vertical_speed := 0.0
 var motion := Motion.GROUND
@@ -74,6 +78,7 @@ func _ready() -> void:
 	light = ShaderMaterial.new()
 	light.shader = LIGHT
 	shade.material = light
+	_make_silhouette()
 	var rock := StaticBody2D.new()
 	rock.collision_mask = 0
 	add_child(rock)
@@ -93,6 +98,27 @@ func _add_rock_edge(rock: StaticBody2D, start: Vector2, end: Vector2) -> void:
 	var collision := CollisionShape2D.new()
 	collision.shape = edge
 	rock.add_child(collision)
+
+
+func _make_silhouette() -> void:
+	silhouette_view = SubViewport.new()
+	silhouette_view.size = SILHOUETTE_SIZE
+	silhouette_view.world_2d = World2D.new()
+	silhouette_view.transparent_bg = true
+	silhouette_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(silhouette_view)
+	for body: RigidBody2D in actor.parts.values():
+		silhouette_sources.append(body.get_node("Art/Sprite") as Sprite2D)
+	silhouette_sources.append(actor.cave_prop)
+	silhouette_sources.append(actor.cave_lamp_clip)
+	for source in silhouette_sources:
+		var part := Sprite2D.new()
+		part.texture = source.texture
+		part.centered = source.centered
+		part.offset = source.offset
+		silhouette_view.add_child(part)
+		silhouette_parts.append(part)
+	light.set_shader_parameter("player_mask", silhouette_view.get_texture())
 
 
 func base_floor(x: float) -> float:
@@ -115,6 +141,7 @@ func drop_floor(x: float, on_ledge: bool) -> float:
 func enter() -> void:
 	show()
 	shade.show()
+	silhouette_view.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	prevent_auto_lantern = false
 	reset_traversal()
 
@@ -122,6 +149,7 @@ func enter() -> void:
 func leave() -> void:
 	hide()
 	shade.hide()
+	silhouette_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	actor.clear_cave_pose()
 
 
@@ -296,6 +324,24 @@ func update_lighting() -> void:
 	var player: Vector2 = actor.parts.torso.global_position + Vector2(0, 18)
 	light.set_shader_parameter("dig_position", world_to_screen * player)
 	light.set_shader_parameter("dig_radius", DIG_GLIMPSE * zoom if dig_state == Dig.DIGGING else 0.0)
+	_update_silhouette(world_to_screen)
+
+
+func _update_silhouette(world_to_screen: Transform2D) -> void:
+	var center: Vector2 = actor.parts.torso.global_position
+	var mask_origin := center.round() - Vector2(SILHOUETTE_SIZE) * .5
+	for i in silhouette_parts.size():
+		var source := silhouette_sources[i]
+		var part := silhouette_parts[i]
+		var pose := source.global_transform
+		pose.origin -= mask_origin
+		part.transform = pose
+		part.flip_h = source.flip_h
+		part.visible = source.is_visible_in_tree()
+		if part.texture != source.texture:
+			part.texture = source.texture
+	light.set_shader_parameter("player_mask_origin", world_to_screen * mask_origin)
+	light.set_shader_parameter("player_mask_size", world_to_screen.basis_xform(Vector2(SILHOUETTE_SIZE)))
 
 
 func _draw() -> void:
