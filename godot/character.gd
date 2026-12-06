@@ -35,6 +35,8 @@ const BOOT_HEEL := -2.5
 const BOOT_TOE := 12.5
 const BOOT_SOLE := 11.0
 const KNEE_LIMIT := 2.26
+const LEG_MIN_REACH := sqrt(LEG * LEG + SHIN * SHIN + 2.0 * LEG * SHIN * cos(KNEE_LIMIT))
+const LEG_MAX_REACH := LEG + SHIN - .05
 const FALL_SETTLE_DELAY := .30
 const FALL_REST_BLEND := .32
 # Time, shoulder, elbow, and rod angle. The other hand follows the reel.
@@ -355,7 +357,8 @@ func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_R
 		speed_cap = speed_limit
 	run_blend = move_toward(run_blend, float(running and not low_stance and health_percent >= WALK_HEALTH_THRESHOLD), delta * 8.0)
 	if cast_time < 0.0:
-		var fixed_facing := cave_grip != Vector2.INF or pickup_fraction >= 0.0
+		var fixed_facing: bool = cave_grip != Vector2.INF or pickup_fraction >= 0.0 \
+			or cave_tool.get("gear") == STARTER_GEAR.SHOVEL
 		var aiming_lamp := not cave_lamp.is_empty() and not cave_tool.is_empty() and cave_dig_phase < 0.0
 		var moving_with_aim := aiming_lamp or (not holstered and not empty_handed() and not rod_in_hand and held_prop.texture == null)
 		if not fixed_facing and not moving_with_aim and not is_zero_approx(movement) and not fishing_stance:
@@ -414,6 +417,9 @@ func _pose(delta: float) -> void:
 	bob *= 1.0 - .28 * free_run
 	var knee_flex := minf(absf(_surface_grade) * 12.0, 8.0)
 	var root := Vector2(anchor_x, _ground_at(anchor_x) - 50 + bob + knee_flex + 18.0 * crouch_blend)
+	var digging := cave_dig_phase >= 0.0
+	var near_boot := Vector3.ZERO
+	var far_boot := Vector3.ZERO
 	if cave_feet < INF:
 		root.y = cave_feet - 50.0
 		lean = -.12 + cave_hang_swing * .13 if cave_grip != Vector2.INF else .13
@@ -421,10 +427,15 @@ func _pose(delta: float) -> void:
 			var over_edge := smoothstep(.18, .65, cave_climb) * (1.0 - smoothstep(.84, 1.0, cave_climb))
 			root.y += 19.0 * over_edge
 			lean = lerpf(lean, .62, over_edge)
-	elif cave_dig_phase >= 0.0:
+	elif digging:
 		var stroke := (1.0 - cos(cave_dig_phase * TAU)) * .5
 		lean = lerpf(.30, .70, stroke)
 		root.y += lerpf(7.0, 30.0, stroke)
+		near_boot = _dig_boot(19.0)
+		far_boot = _dig_boot(-11.0)
+		var near_bounds := _dig_hip_bounds(near_boot, root.x + 4.0 * facing)
+		var far_bounds := _dig_hip_bounds(far_boot, root.x - 4.0 * facing)
+		root.y = clampf(root.y, maxf(near_bounds.x, far_bounds.x), minf(near_bounds.y, far_bounds.y))
 	elif cave_pose:
 		root.y += sin(elapsed * 3.6) * .85 * (1.0 - gait_weight)
 	if pickup_fraction >= 0.0:
@@ -435,8 +446,14 @@ func _pose(delta: float) -> void:
 	_move_part("torso", root, lean, delta)
 	_move_part("head", root + _flip(Vector2(-1, -35).rotated(lean)), lean * .4, delta)
 
-	_pose_leg("near", gait_phase, root + _flip(Vector2(4.0, 0.0)), travel, delta, free_run)
-	_pose_leg("far", fposmod(gait_phase + .5, 1.0), root + _flip(Vector2(-4.0, 0.0)), travel, delta, free_run)
+	var near_hip := root + _flip(Vector2(4.0, 0.0))
+	var far_hip := root + _flip(Vector2(-4.0, 0.0))
+	if digging:
+		_solve_leg("near", near_hip, _flip(Vector2(near_boot.x, near_boot.y) - near_hip), near_boot.z, delta)
+		_solve_leg("far", far_hip, _flip(Vector2(far_boot.x, far_boot.y) - far_hip), far_boot.z, delta)
+	else:
+		_pose_leg("near", gait_phase, near_hip, travel, delta, free_run)
+		_pose_leg("far", fposmod(gait_phase + .5, 1.0), far_hip, travel, delta, free_run)
 
 	var shoulder := root + _flip(Vector2(-4, -29).rotated(lean))
 	cave_prop.hide()
@@ -663,6 +680,22 @@ func _stride_length() -> float:
 	return flat_stride * (1.0 - minf(absf(_surface_grade) * .42, .30))
 
 
+func _dig_boot(offset: float) -> Vector3:
+	var x := anchor_x + offset * facing
+	var roll := atan2(_ground_at(x + 6.0) - _ground_at(x - 6.0), 12.0) * facing
+	var sole := Vector2((BOOT_HEEL + BOOT_TOE) * .5, BOOT_SOLE)
+	var ankle := Vector2(x, _ground_at(x)) - _flip(sole.rotated(roll))
+	return Vector3(ankle.x, ankle.y, roll)
+
+
+func _dig_hip_bounds(boot: Vector3, hip_x: float) -> Vector2:
+	var horizontal := (hip_x - boot.x) ** 2
+	# Keep both planted ankles reachable as the hips move through the stroke.
+	var max_drop := sqrt(maxf(0.0, LEG_MAX_REACH * LEG_MAX_REACH - horizontal))
+	var min_drop := sqrt(maxf(0.0, LEG_MIN_REACH * LEG_MIN_REACH - horizontal))
+	return Vector2(boot.y - max_drop, boot.y - min_drop)
+
+
 func _pose_leg(side: String, phase: float, hip: Vector2, travel: float, delta: float, free_run: float) -> void:
 	var stance := lerpf(lerpf(.63, .42, run_blend), .74, crouch_blend)
 	var stride := _stride_length()
@@ -706,8 +739,11 @@ func _pose_leg(side: String, phase: float, hip: Vector2, travel: float, delta: f
 				ankle_target = ankle_target.lerp(rock, step)
 				roll = lerpf(roll, .05, step)
 	ankle_target -= pivot.rotated(roll)
-	var min_reach := sqrt(LEG * LEG + SHIN * SHIN + 2.0 * LEG * SHIN * cos(KNEE_LIMIT))
-	var reach := clampf(ankle_target.length(), min_reach, LEG + SHIN - .05)
+	_solve_leg(side, hip, ankle_target, roll, delta)
+
+
+func _solve_leg(side: String, hip: Vector2, ankle_target: Vector2, roll: float, delta: float) -> void:
+	var reach := clampf(ankle_target.length(), LEG_MIN_REACH, LEG_MAX_REACH)
 	var offset := acos(clampf((LEG * LEG + reach * reach - SHIN * SHIN) / (2.0 * LEG * reach), -1.0, 1.0))
 	var thigh := ankle_target.angle() - PI * .5 - offset
 	var knee_offset := Vector2.DOWN.rotated(thigh) * LEG

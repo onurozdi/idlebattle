@@ -184,6 +184,8 @@ func _ready() -> void:
 	else:
 		_lake_art = load(LAKE_PATH)
 		if "--cave-start" in args:
+			if demo_tools_enabled:
+				fishing.backpack.set_demo_gear(STARTER_GEAR.LANTERN, STARTER_GEAR.cave_tool(STARTER_GEAR.LANTERN, 2))
 			actor.anchor_x = CAVE_MOUTH_X - 24.0
 			actor.advance(1.0 / Engine.physics_ticks_per_second, 0.0, CHARACTER.STAGE_LEFT, WOODS_RIGHT, player_health)
 			camera.position.x = WOODS_WIDTH - HALF_VIEW

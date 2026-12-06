@@ -14,7 +14,9 @@ const LEDGE_END := Vector2(1490, ORIGIN_Y + 424)
 const MOUND_X := 1206.0
 const MOUND_RANGE := 45.0
 const DAYLIGHT_REACH := 384.0
-const LAMP_REACH := [0.0, 252.0, 348.0, 460.0]
+const LAMP_REACH := [0.0, 252.0, 360.0, 460.0]
+const LAMP_SPREAD := [0.0, .40, .52, .58]
+const LAMP_GLOW_RADIUS := 36.0
 const FLASH_TIME := .075
 const FLASH_RADIUS := 141.0
 const DIG_GLIMPSE := preload("res://world_units.gd").METRE * .90
@@ -186,17 +188,21 @@ func advance(delta: float, movement: float, jump: bool, bag_open: bool, health: 
 		elif hang_time >= HANG_SETTLE and (jump or movement > .2):
 			motion = Motion.CLIMB
 			climb_time = 0.0
-	if digging and not bag_open:
-		actor.anchor_x = move_toward(actor.anchor_x, dig_x, delta * 118.0)
+	var lining_up: bool = digging and absf(actor.anchor_x - dig_x) > .5
+	if digging and not lining_up and not bag_open:
+		actor.anchor_x = dig_x
+		actor.move_speed = 0.0
 		dig_remaining = maxf(0.0, dig_remaining - delta)
 		if dig_remaining <= 0.0:
 			dig_state = Dig.EXPOSED
 		queue_redraw()
 	var pinned := motion in [Motion.HANG, Motion.CLIMB]
 	var axis := 0.0 if bag_open or digging or pinned else movement
+	if lining_up and not bag_open:
+		axis = signf(dig_x - actor.anchor_x) * .43
 	sync_held_tools()
-	actor.cave_dig_phase = (dig_duration - dig_remaining) * 1.8 if dig_state == Dig.DIGGING else -1.0
-	actor.advance(delta, axis, LEFT, RIGHT, health, _resolve_motion, running)
+	actor.cave_dig_phase = (dig_duration - dig_remaining) * 1.8 if dig_state == Dig.DIGGING and not lining_up else -1.0
+	actor.advance(delta, axis, LEFT, RIGHT, health, _resolve_motion, running and not digging)
 
 
 func sync_held_tools() -> void:
@@ -213,6 +219,10 @@ func hands_busy() -> bool:
 
 func _resolve_motion(previous_x: float, delta: float) -> void:
 	var x: float = actor.anchor_x
+	if dig_state == Dig.DIGGING and (previous_x - dig_x) * (x - dig_x) <= 0.0:
+		x = dig_x
+		actor.anchor_x = x
+		actor.move_speed = 0.0
 	var on_shelf := x >= LEDGE_START.x and x <= LEDGE_END.x
 	match motion:
 		Motion.GROUND:
@@ -316,6 +326,8 @@ func update_lighting() -> void:
 		light.set_shader_parameter("lamp_position", world_to_screen * source)
 		light.set_shader_parameter("lamp_direction", direction)
 	light.set_shader_parameter("lamp_reach", LAMP_REACH[lantern_level] * zoom if lamp != null else 0.0)
+	light.set_shader_parameter("lamp_spread", LAMP_SPREAD[lantern_level])
+	light.set_shader_parameter("lamp_glow_radius", LAMP_GLOW_RADIUS * zoom)
 	light.set_shader_parameter("mouth_x", (world_to_screen * Vector2.ZERO).x)
 	light.set_shader_parameter("daylight_reach", DAYLIGHT_REACH * zoom)
 	light.set_shader_parameter("flash_position", world_to_screen * flash_origin)
