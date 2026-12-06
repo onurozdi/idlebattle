@@ -19,7 +19,9 @@ const LAMP_SPREAD := [0.0, .40, .52, .58]
 const LAMP_GLOW_RADIUS := 36.0
 const FLASH_TIME := .075
 const FLASH_RADIUS := 141.0
-const DIG_GLIMPSE := preload("res://world_units.gd").METRE * .90
+const METRE := preload("res://world_units.gd").METRE
+const AMBIENT_REACH := METRE * 2.0
+const DIG_GLIMPSE := METRE * .90
 const SILHOUETTE_SIZE := Vector2i(192, 176)
 const DIG_TIMES := [0.0, 3.2, 2.3, 1.4]
 const JUMP_SPEED := 515.0
@@ -334,7 +336,8 @@ func update_lighting() -> void:
 	light.set_shader_parameter("flash_radius", FLASH_RADIUS * zoom)
 	light.set_shader_parameter("flash_strength", .93 * ease(flash_left / FLASH_TIME, 2.2))
 	var player: Vector2 = actor.parts.torso.global_position + Vector2(0, 18)
-	light.set_shader_parameter("dig_position", world_to_screen * player)
+	light.set_shader_parameter("player_position", world_to_screen * player)
+	light.set_shader_parameter("ambient_radius", AMBIENT_REACH * zoom)
 	light.set_shader_parameter("dig_radius", DIG_GLIMPSE * zoom if dig_state == Dig.DIGGING else 0.0)
 	_update_silhouette(world_to_screen)
 
