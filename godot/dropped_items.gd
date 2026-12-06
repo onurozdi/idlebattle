@@ -19,13 +19,14 @@ class Drop:
 	var bounced := false
 	var age := 0.0
 	var size: Vector2
+	var surface_at: Callable
 
 var drops: Array[Drop] = []
 var horizontal_limits := Vector2(-INF, INF)
 var walking_surface: Callable
 
 
-func throw_item(item: Dictionary, at: Vector2, direction: float, surface_y: float, water: bool) -> Drop:
+func throw_item(item: Dictionary, at: Vector2, direction: float, surface_y: float, water: bool, surface_at := Callable()) -> Drop:
 	var drop := Drop.new()
 	drop.item = item
 	drop.at = at
@@ -34,6 +35,7 @@ func throw_item(item: Dictionary, at: Vector2, direction: float, surface_y: floa
 	drop.spin = direction * 7.4
 	drop.surface_y = surface_y
 	drop.water = water
+	drop.surface_at = surface_at if surface_at.is_valid() else walking_surface
 	var width := clampf(float(item.get("length", 24.0)), 18.0, 56.0)
 	var region: Rect2 = item.get("region", Rect2())
 	var aspect := region.size.y / region.size.x if region.has_area() else .67
@@ -61,8 +63,8 @@ func _advance_drop(drop: Drop, delta: float) -> void:
 	drop.at += drop.velocity * delta
 	if not drop.water:
 		drop.at.x = clampf(drop.at.x, horizontal_limits.x, horizontal_limits.y)
-		if walking_surface.is_valid():
-			drop.surface_y = walking_surface.call(drop.at.x)
+		if drop.surface_at.is_valid():
+			drop.surface_y = drop.surface_at.call(drop.at.x)
 	drop.angle += drop.spin * delta
 	var along := Vector2.from_angle(drop.angle) * drop.size.x * .5
 	var across := Vector2(-along.normalized().y, along.normalized().x) * drop.size.y * _roll_scale(drop) * .5
@@ -81,9 +83,9 @@ func _advance_drop(drop: Drop, delta: float) -> void:
 	else:
 		drop.angle = 0.0 if cos(drop.angle) >= 0.0 else PI
 		var slope := 0.0
-		if walking_surface.is_valid():
+		if drop.surface_at.is_valid():
 			var span := drop.size.x * .5
-			slope = atan2(walking_surface.call(drop.at.x + span) - walking_surface.call(drop.at.x - span), drop.size.x)
+			slope = atan2(drop.surface_at.call(drop.at.x + span) - drop.surface_at.call(drop.at.x - span), drop.size.x)
 		drop.angle += slope
 		drop.at.y = drop.surface_y - drop.size.y * .32 * cos(slope)
 		drop.settled = true
@@ -93,12 +95,12 @@ func is_available(drop: Drop) -> bool:
 	return drop != null and drops.has(drop) and drop.settled and not drop.water and drop.age < PICKUP_TIME
 
 
-func nearest(at: float) -> Drop:
+func nearest(at: float, floor_y := INF) -> Drop:
 	var result: Drop
 	var distance := PICKUP_RANGE
 	for drop in drops:
 		var gap := absf(drop.at.x - at)
-		if gap <= distance and is_available(drop):
+		if gap <= distance and (floor_y == INF or absf(floor_y - drop.surface_y) < PICKUP_RANGE) and is_available(drop):
 			result = drop
 			distance = gap
 	return result

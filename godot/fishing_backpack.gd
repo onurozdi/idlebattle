@@ -285,6 +285,29 @@ func gear_item(kind: String) -> Dictionary:
 	return {}
 
 
+func set_demo_gear(kind: String, item: Dictionary) -> bool:
+	if held_item().get("gear") == kind:
+		if item.is_empty():
+			held_entry = {}
+		else:
+			held_entry.fish = item
+		held_changed.emit(held_item())
+	else:
+		var previous := gear_item(kind)
+		if not previous.is_empty():
+			if item.is_empty():
+				for i in items.size():
+					if items[i].fish.get("gear") == kind:
+						items.remove_at(i)
+						break
+			else:
+				previous.merge(item, true)
+		elif not item.is_empty() and not _store_entry({"fish": item, "cell": Vector2i(-1, -1), "vertical": false}):
+			return false
+	_refresh()
+	return true
+
+
 func sell_fish() -> int:
 	var value := fish_sale_value()
 	for index in range(items.size() - 1, -1, -1):

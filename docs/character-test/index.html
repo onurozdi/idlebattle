@@ -5,7 +5,7 @@
 		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
 		<title>Soundings — Character Test</title>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","mainPack":"shooting-v55.pck","experimentalVK":false,"fileSizes":{"shooting-v55.pck":6600300,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","mainPack":"shooting-v56.pck","experimentalVK":false,"fileSizes":{"shooting-v56.pck":8129316,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 for (const file of ["index.wasm", GODOT_CONFIG.mainPack]) {
 	const preload = document.createElement("link");
 	preload.rel = "preload";
@@ -220,8 +220,10 @@ const engine = new Engine(GODOT_CONFIG);
 		}
 	} else {
 		setStatusMode('progress');
+		const start = new URLSearchParams(window.location.search).get('start');
+		const startArgs = ['harbor', 'cave'].includes(start) ? ['--', '--' + start + '-start'] : [];
 		engine.startGame({
-			'args': new URLSearchParams(window.location.search).get('start') === 'harbor' ? ['--', '--harbor-start'] : [],
+			'args': startArgs,
 			'onProgress': function (current, total) {
 				if (current > 0 && total > 0) {
 					statusProgress.value = current;

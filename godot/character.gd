@@ -104,6 +104,12 @@ var holstered := false
 var pistol_available := true
 var rod_in_hand := false
 var held_prop: Sprite2D
+var cave_prop: Sprite2D
+var cave_pose := false
+var cave_feet := INF
+var cave_grip := Vector2.INF
+var cave_dig_phase := -1.0
+var cave_tool: Dictionary = {}
 var crouching := false
 var crouch_blend := 0.0
 var rod_lift := 0.0
@@ -133,6 +139,10 @@ func _ready() -> void:
 	held_prop.z_index = 7
 	held_prop.hide()
 	add_child(held_prop)
+	cave_prop = Sprite2D.new()
+	cave_prop.z_index = 7
+	cave_prop.hide()
+	add_child(cave_prop)
 	_make_pistol()
 	var rifle := RIFLE_ART.new()
 	rifle.z_index = 7
@@ -286,7 +296,7 @@ func fire_weapon() -> bool:
 	return true
 
 
-func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_RIGHT, health_percent := 100) -> void:
+func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_RIGHT, health_percent := 100, terrain_step := Callable()) -> void:
 	if fallen:
 		if not fall_settled:
 			_advance_fall(delta)
@@ -316,11 +326,14 @@ func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_R
 		cast_time += delta
 		if cast_winding_up:
 			cast_time = minf(cast_time, CAST_WINDUP_TIME)
+	var previous_x := anchor_x
 	var next_x := anchor_x + move_speed * delta
 	anchor_x = clampf(next_x, left, right)
-	_surface_grade = (_ground_at(anchor_x + 14.0) - _ground_at(anchor_x - 14.0)) / 28.0
 	if not is_equal_approx(anchor_x, next_x):
 		move_speed = 0.0
+	if terrain_step.is_valid():
+		terrain_step.call(previous_x, delta)
+	_surface_grade = (_ground_at(anchor_x + 14.0) - _ground_at(anchor_x - 14.0)) / 28.0
 	if not is_zero_approx(move_speed):
 		gait_direction = signf(move_speed)
 		gait_phase = fposmod(gait_phase + delta * absf(move_speed) / _stride_length(), 1.0)
@@ -339,7 +352,7 @@ func _process(_delta: float) -> void:
 
 func _pose(delta: float) -> void:
 	var holding_rod := cast_time >= 0.0 or fishing_stance or rod_in_hand
-	var free_hands := empty_handed()
+	var free_hands := empty_handed() or cave_pose
 	var free_run := run_blend * (1.0 - crouch_blend) if free_hands else 0.0
 	var holding_rifle := not holding_rod and equipped == Weapon.RIFLE
 	var reload_frame := reload_time * RELOAD_DURATION / _reload_duration()
@@ -358,6 +371,15 @@ func _pose(delta: float) -> void:
 	bob *= 1.0 - .28 * free_run
 	var knee_flex := minf(absf(_surface_grade) * 12.0, 8.0)
 	var root := Vector2(anchor_x, _ground_at(anchor_x) - 50 + bob + knee_flex + 18.0 * crouch_blend)
+	if cave_feet < INF:
+		root.y = cave_feet - 50.0
+		lean = -.12 if cave_grip != Vector2.INF else .13
+	elif cave_dig_phase >= 0.0:
+		var stroke := (1.0 - cos(cave_dig_phase * TAU)) * .5
+		lean = lerpf(.30, .70, stroke)
+		root.y += lerpf(7.0, 30.0, stroke)
+	elif cave_pose:
+		root.y += sin(elapsed * 3.6) * .85 * (1.0 - gait_weight)
 	_move_part("hips", root, lean, delta)
 	_move_part("torso", root, lean, delta)
 	_move_part("head", root + _flip(Vector2(-1, -35).rotated(lean)), lean * .4, delta)
@@ -366,6 +388,9 @@ func _pose(delta: float) -> void:
 	_pose_leg("far", fposmod(gait_phase + .5, 1.0), root + _flip(Vector2(-4.0, 0.0)), travel, delta, free_run)
 
 	var shoulder := root + _flip(Vector2(-4, -29).rotated(lean))
+	if cave_pose:
+		_pose_cave_arms(shoulder, delta, free_run)
+		return
 	if free_hands or held_prop.texture != null:
 		_pose_relaxed_arms(shoulder, delta, free_run)
 		held_prop.visible = held_prop.texture != null
@@ -477,6 +502,52 @@ func _pose_relaxed_arms(shoulder: Vector2, delta: float, free_run: float) -> voi
 	parts.far_hand.z_index = 1
 
 
+func clear_cave_pose() -> void:
+	cave_pose = false
+	cave_feet = INF
+	cave_grip = Vector2.INF
+	cave_dig_phase = -1.0
+	cave_tool = {}
+	cave_prop.hide()
+
+
+func _pose_cave_arms(shoulder: Vector2, delta: float, free_run: float) -> void:
+	held_prop.hide()
+	_pose_relaxed_arms(shoulder, delta, free_run)
+	var holding_tool := not cave_tool.is_empty() and cave_grip == Vector2.INF
+	cave_prop.visible = holding_tool
+	if not holding_tool and cave_grip == Vector2.INF:
+		return
+	var hand_target := shoulder + _flip(Vector2(23.0, 9.0))
+	var tool_angle := -.07
+	if cave_dig_phase >= 0.0:
+		var stroke := (1.0 - cos(cave_dig_phase * TAU)) * .5
+		hand_target = shoulder + _flip(Vector2(lerpf(15.0, 26.0, stroke), lerpf(1.0, 19.0, stroke)))
+		tool_angle = lerpf(-1.4, 1.08, stroke)
+	elif cave_grip != Vector2.INF:
+		hand_target = cave_grip + Vector2(2.0, 1.0)
+	for far in [false, true]:
+		if far and cave_grip == Vector2.INF:
+			continue
+		var side := "far" if far else "near"
+		var pivot := shoulder + _flip(Vector2(5, 2)) if far else shoulder
+		var reach := _flip(hand_target - pivot + Vector2(6.0, 2.0) * float(far)).limit_length(ARM + FOREARM - .05)
+		var upper := _elbow_angle(reach, maxf(5.0, reach.length()))
+		var elbow := pivot + _down(ARM, upper)
+		var hand := pivot + _flip(reach)
+		var fore := _flip(hand - elbow).angle() - PI * .5
+		_move_part(side + "_arm", pivot, upper, delta)
+		_move_part(side + "_forearm", elbow, fore, delta)
+		_move_part("far_hand" if far else "hand", hand, tool_angle, delta)
+	if holding_tool:
+		cave_prop.texture = cave_tool.texture
+		var handle := 12.0 if cave_dig_phase >= 0.0 else 7.0
+		cave_prop.position = parts.hand.position + _flip(Vector2(handle, 1).rotated(tool_angle))
+		cave_prop.rotation = tool_angle * facing
+		cave_prop.flip_h = facing < 0.0
+		cave_prop.scale = Vector2.ONE * (1.73 if cave_dig_phase >= 0.0 else .86)
+
+
 
 func _elbow_angle(reach: Vector2, distance: float) -> float:
 	var offset := acos(clampf((ARM * ARM + distance * distance - FOREARM * FOREARM) / (2.0 * ARM * distance), -1, 1))
@@ -522,6 +593,11 @@ func _pose_leg(side: String, phase: float, hip: Vector2, travel: float, delta: f
 	var pivot := Vector2(BOOT_TOE if roll > 0.0 else BOOT_HEEL, BOOT_SOLE)
 	var ground := _ground_at(tread_x + pivot.x * facing)
 	var ankle_target := Vector2(step_x + pivot.x, ground - hip.y - height * gait_weight)
+	if cave_feet < INF:
+		var near := side == "near"
+		roll = -.25 if near else .22
+		pivot = Vector2(BOOT_HEEL, BOOT_SOLE)
+		ankle_target = Vector2(11.0 if near else -9.0, cave_feet - hip.y - (15.0 if near else 8.0))
 	ankle_target -= pivot.rotated(roll)
 	var min_reach := sqrt(LEG * LEG + SHIN * SHIN + 2.0 * LEG * SHIN * cos(KNEE_LIMIT))
 	var reach := clampf(ankle_target.length(), min_reach, LEG + SHIN - .05)

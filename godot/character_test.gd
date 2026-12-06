@@ -9,6 +9,7 @@ const BOAR := preload("res://boar.gd")
 const SHOT_RANGE := preload("res://shot_range.gd")
 const LAKE_FISHING := preload("res://lake_fishing.gd")
 const DROPPED_ITEMS := preload("res://dropped_items.gd")
+const CAVE_ROOM := preload("res://cave_room.gd")
 const LAKE_PATH := "res://assets/lake-woods.webp"
 const TOWN_PATH := "res://assets/town-waterfront-skiff.webp"
 const OPEN_SEAS := preload("res://open_seas.gd")
@@ -19,6 +20,7 @@ const STAGE_WIDTH := CHARACTER.STAGE_WIDTH
 const WOODS_WIDTH := STAGE_WIDTH * 2.0
 const WOODS_RIGHT := WOODS_WIDTH - 33.0
 const PIER_END_X := 1712.0
+const CAVE_MOUTH_X := 2500.0
 const VIEW_ZOOM := .85
 const HALF_VIEW := 480.0 / VIEW_ZOOM
 const PISTOL_INTERVAL := .24
@@ -35,12 +37,12 @@ const BOAT_DECK_Y := DECK_Y + 54.0
 const BOAT_BOARDING_X := -696.0
 const PIER_ENTRY_X := -503.0
 enum Target { DEER, BEAR, SNAKE, BOAR }
-enum WorldAction { NONE, TOWN, WOODS, TAKE, SELL, SAIL }
+enum WorldAction { NONE, TOWN, WOODS, TAKE, SELL, SAIL, ENTER_CAVE, LEAVE_CAVE, DIG, COLLECT }
 const ANIMALS := [DEER, BEAR, SNAKE, BOAR]
 const ANIMAL_NAMES := ["Deer", "Bear", "Snake", "Boar"]
 const PAD_ACTIONS := {JOY_BUTTON_X: "cast", JOY_BUTTON_B: "fall", JOY_BUTTON_Y: "reset",
 	JOY_BUTTON_LEFT_SHOULDER: "reload", JOY_BUTTON_RIGHT_SHOULDER: "switch_weapon",
-	JOY_BUTTON_BACK: "backpack", JOY_BUTTON_LEFT_STICK: "crouch", JOY_BUTTON_START: "demo"}
+	JOY_BUTTON_BACK: "backpack", JOY_BUTTON_LEFT_STICK: "crouch", JOY_BUTTON_START: "demo", JOY_BUTTON_A: "jump"}
 const BAG_DIRECTIONS := {JOY_BUTTON_DPAD_LEFT: Vector2i.LEFT, JOY_BUTTON_DPAD_RIGHT: Vector2i.RIGHT,
 	JOY_BUTTON_DPAD_UP: Vector2i.UP, JOY_BUTTON_DPAD_DOWN: Vector2i.DOWN}
 
@@ -56,8 +58,13 @@ var helm_hint: Label
 var fishing: Node2D
 var woods_drops: Node2D
 var town_drops: Node2D
+var cave_drops: Node2D
+var cave: CAVE_ROOM
 var pickup: DROPPED_ITEMS.Drop
 var in_town := false
+var in_cave := false
+var jump_requested := false
+var cave_jump_hint: Label
 var at_sea := false
 var cash := 0
 var fishing_button: Button
@@ -138,6 +145,9 @@ func _ready() -> void:
 	fishing.backpack.item_dropped.connect(_drop_item)
 	fishing.backpack.ground_placed.connect(_finish_pickup)
 	fishing.backpack.held_changed.connect(_held_item_changed)
+	if demo_tools_enabled:
+		for tool in [STARTER_GEAR.LANTERN, STARTER_GEAR.SHOVEL]:
+			fishing.backpack.set_demo_gear(tool, STARTER_GEAR.cave_tool(tool, 1))
 	woods_drops = DROPPED_ITEMS.new()
 	town_drops = DROPPED_ITEMS.new()
 	for drops in [woods_drops, town_drops]:
@@ -169,6 +179,12 @@ func _ready() -> void:
 		_switch_room(true, PIER_ENTRY_X)
 	else:
 		_lake_art = load(LAKE_PATH)
+		if "--cave-start" in args:
+			actor.anchor_x = CAVE_MOUTH_X - 24.0
+			actor.advance(1.0 / Engine.physics_ticks_per_second, 0.0, CHARACTER.STAGE_LEFT, WOODS_RIGHT, player_health)
+			camera.position.x = WOODS_WIDTH - HALF_VIEW
+			camera.force_update_scroll()
+			_update_world_action()
 
 
 func _physics_process(delta: float) -> void:
@@ -178,6 +194,8 @@ func _physics_process(delta: float) -> void:
 	_update_fishing_notice(delta)
 	woods_drops.advance(delta)
 	town_drops.advance(delta)
+	if cave_drops != null:
+		cave_drops.advance(delta)
 	if pickup != null and (not fishing.backpack.pending_ground or not _room_drops().is_available(pickup)):
 		if fishing.backpack.pending_ground:
 			fishing.backpack.close()
@@ -216,6 +234,15 @@ func _physics_process(delta: float) -> void:
 	if at_sea or fishing.active:
 		return
 	var bag_open: bool = fishing.backpack.visible
+	if in_cave:
+		cave.advance(delta, movement, jump_requested, bag_open, player_health)
+		jump_requested = false
+		animal.return_home(delta)
+		_follow_camera(delta)
+		cave.update_lighting()
+		_update_ammo()
+		_update_world_action()
+		return
 	var wants_fire: bool = not in_town and not bag_open and (fire_pending or (actor.equipped == CHARACTER.Weapon.RIFLE and not held_fire.is_empty()))
 	actor.aim = aim_point
 	if in_town:
@@ -252,12 +279,16 @@ func _physics_process(delta: float) -> void:
 
 func _follow_camera(delta: float) -> void:
 	var camera_left := WATERFRONT_LEFT + HALF_VIEW if in_town else HALF_VIEW
-	var look_ahead: float = actor.facing * 180.0 if in_town else 180.0
-	var width := STAGE_WIDTH if in_town else WOODS_WIDTH
+	var look_ahead: float = actor.facing * 180.0 if in_town or in_cave else 180.0
+	var width := CAVE_ROOM.SIZE.x if in_cave else (STAGE_WIDTH if in_town else WOODS_WIDTH)
 	var target_x := clampf(actor.anchor_x + look_ahead, camera_left, width - HALF_VIEW)
 	if fishing.backpack.visible:
 		target_x = maxf(target_x, _inventory_safe_camera_x())
 	camera.position.x = move_toward(camera.position.x, target_x, delta * 335.0)
+	if in_cave:
+		var half_height := get_viewport_rect().size.y * .5 / camera.zoom.y
+		var target_y := clampf(cave.feet_y - 151.0, CAVE_ROOM.ORIGIN_Y + half_height, CAVE_ROOM.ORIGIN_Y + CAVE_ROOM.SIZE.y - half_height)
+		camera.position.y = move_toward(camera.position.y, target_y, delta * 310.0)
 
 
 func _inventory_safe_camera_x() -> float:
@@ -377,6 +408,8 @@ func _advance_combatants(delta: float, movement: float) -> void:
 
 
 func _set_fire_input(source: Variant, pressed: bool) -> void:
+	if in_cave:
+		return
 	if pressed:
 		if not held_fire.has(source):
 			held_fire[source] = true
@@ -489,7 +522,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_C: _command("crouch")
 			KEY_G: _command("drag")
 			KEY_TAB: _command("demo")
-			KEY_SPACE: _set_fire_input("key", true)
+			KEY_UP, KEY_W: _command("jump")
+			KEY_SPACE:
+				if in_cave:
+					_command("jump")
+				else:
+					_set_fire_input("key", true)
 			KEY_1: _select_target(0)
 			KEY_2: _select_target(1)
 			KEY_3: _select_target(2)
@@ -507,6 +545,8 @@ func _command(command: String, source: Variant = null) -> void:
 	if demo_menu.visible and command != "reset":
 		return
 	if command == "backpack":
+		if in_cave and cave.dig_state == CAVE_ROOM.Dig.DIGGING:
+			return
 		if fishing.active:
 			fishing.toggle_bag()
 		else:
@@ -519,15 +559,16 @@ func _command(command: String, source: Variant = null) -> void:
 		if command == "cast":
 			fishing.interact()
 		return
-	if in_town and command in ["fall", "reload", "switch_weapon", "fire"]:
+	if (in_town or in_cave) and command in ["fall", "reload", "switch_weapon", "fire", "drag"]:
 		return
 	match command:
 		"cast": _use_world_action(source)
+		"jump": jump_requested = in_cave
 		"drag":
 			fishing.cycle_drag()
 			_update_world_action()
 		"crouch":
-			if not actor.fallen:
+			if not actor.fallen and not (in_cave and cave.dig_state == CAVE_ROOM.Dig.DIGGING):
 				actor.crouching = not actor.crouching
 		"fall": actor.fall()
 		"reload": actor.reload()
@@ -538,6 +579,15 @@ func _command(command: String, source: Variant = null) -> void:
 		"fire": fire_pending = true
 		"reset":
 			actor.reset_pose()
+			if in_cave:
+				cave.reset_traversal()
+				actor.cave_pose = true
+				cave.advance(1.0 / Engine.physics_ticks_per_second, 0.0, false, false, 100)
+				_reset_cave_camera()
+				player_health = 100
+				_update_player_health()
+				_update_world_action()
+				return
 			animal.reset_pose()
 			actor.holstered = in_town
 			if in_town:
@@ -556,6 +606,8 @@ func _command(command: String, source: Variant = null) -> void:
 
 
 func _room_drops() -> Node2D:
+	if in_cave:
+		return cave_drops
 	return town_drops if in_town else woods_drops
 
 
@@ -581,11 +633,14 @@ func _held_item_changed(item: Dictionary) -> void:
 		fishing.leave(false)
 	actor.pistol_available = kind == STARTER_GEAR.PISTOL
 	actor.rod_in_hand = kind == STARTER_GEAR.ROD
-	actor.set_held_prop(item if kind == null else {})
+	actor.set_held_prop(item if kind != STARTER_GEAR.PISTOL and kind != STARTER_GEAR.ROD else {})
 	actor.reload_time = -1.0
 	actor._equip(CHARACTER.Weapon.PISTOL)
 	if actor.rod_in_hand:
 		fishing._set_rod(int(item.level) - 1)
+	if in_cave:
+		actor.rod_in_hand = false
+		_refresh_cave_tools()
 	_update_ammo()
 
 
@@ -593,15 +648,21 @@ func _drop_item(item: Dictionary, from_catch: bool) -> void:
 	if from_catch:
 		fishing.secondary_action()
 		return
-	var over_water: bool = not in_town and (fishing.active or (
+	var over_water: bool = not in_town and not in_cave and (fishing.active or (
 		actor.anchor_x >= LAKE_FISHING.OPEN_WATER_LEFT and actor.anchor_x < LAKE_FISHING.OPEN_WATER_RIGHT))
 	var at: Vector2 = actor.parts.hand.global_position
 	var surface := LAKE_FISHING.LAND_SURFACE_Y if over_water else _room_floor_y(at.x)
-	_room_drops().throw_item(item, at, actor.facing, surface, over_water)
+	var surface_at := cave.drop_floor.bind(cave.upper) if in_cave else Callable()
+	_room_drops().throw_item(item, at, actor.facing, surface, over_water, surface_at)
+	if in_cave:
+		_refresh_cave_tools()
 
 
 func _finish_pickup() -> void:
-	_room_drops().take(pickup)
+	if in_cave and pickup == null and cave.dig_state == CAVE_ROOM.Dig.EXPOSED:
+		cave.collect()
+	else:
+		_room_drops().take(pickup)
 	pickup = null
 	fishing.backpack.close()
 
@@ -609,11 +670,23 @@ func _finish_pickup() -> void:
 func _world_action() -> WorldAction:
 	if at_sea or actor.fallen or fishing.active or fishing.backpack.visible:
 		return WorldAction.NONE
+	if in_cave:
+		if cave.motion != CAVE_ROOM.Motion.GROUND or cave.dig_state == CAVE_ROOM.Dig.DIGGING:
+			return WorldAction.NONE
+		if actor.anchor_x <= CAVE_ROOM.EXIT_X:
+			return WorldAction.LEAVE_CAVE
+		if _nearest_drop() != null:
+			return WorldAction.TAKE
+		if cave.near_mound() and cave.dig_state != CAVE_ROOM.Dig.TAKEN:
+			return WorldAction.DIG if cave.dig_state == CAVE_ROOM.Dig.MOUND else WorldAction.COLLECT
+		return WorldAction.NONE
+	if not in_town and absf(actor.anchor_x - CAVE_MOUTH_X) <= 48.0:
+		return WorldAction.ENTER_CAVE
 	if not in_town and actor.anchor_x <= CHARACTER.STAGE_LEFT + EXIT_RANGE:
 		return WorldAction.TOWN
 	if in_town and actor.anchor_x >= CHARACTER.STAGE_RIGHT - EXIT_RANGE:
 		return WorldAction.WOODS
-	if _room_drops().nearest(actor.anchor_x) != null:
+	if _nearest_drop() != null:
 		return WorldAction.TAKE
 	if in_town and actor.anchor_x <= RAMP_DECK_X:
 		return WorldAction.SAIL
@@ -622,21 +695,121 @@ func _world_action() -> WorldAction:
 	return WorldAction.NONE
 
 
+func _nearest_drop() -> DROPPED_ITEMS.Drop:
+	return _room_drops().nearest(actor.anchor_x, cave.feet_y if in_cave else INF)
+
+
 func _use_world_action(source: Variant = null) -> void:
 	match _world_action():
 		WorldAction.TOWN: _switch_room(true)
 		WorldAction.WOODS: _switch_room(false)
 		WorldAction.TAKE:
-			pickup = _room_drops().nearest(actor.anchor_x)
+			pickup = _nearest_drop()
 			fishing.backpack.open_catch(pickup.item, true)
 			context_button.hide()
 		WorldAction.SELL:
 			cash += fishing.backpack.sell_fish()
 			_update_world_action()
 		WorldAction.SAIL: _sail()
+		WorldAction.ENTER_CAVE: _enter_cave()
+		WorldAction.LEAVE_CAVE: _leave_cave()
+		WorldAction.DIG:
+			if cave.shovel_level == 0:
+				_show_fishing_notice("You don't have a shovel")
+			else:
+				notice_time = 0.0
+				fishing_notice.hide()
+				cave.start_dig()
+				actor.move_speed = 0.0
+				_update_world_action()
+		WorldAction.COLLECT:
+			fishing.backpack.open_catch(cave.find, true)
+			context_button.hide()
 		WorldAction.NONE:
-			if not in_town:
+			if not in_town and not in_cave:
 				_enter_fishing(source)
+
+
+func _enter_cave() -> void:
+	if cave == null:
+		cave = CAVE_ROOM.new()
+		cave.actor = actor
+		add_child(cave)
+		cave_drops = DROPPED_ITEMS.new()
+		cave_drops.z_index = 6
+		cave_drops.horizontal_limits = Vector2(CAVE_ROOM.LEFT, CAVE_ROOM.RIGHT)
+		add_child(cave_drops)
+	in_cave = true
+	cave.enter()
+	cave_drops.show()
+	_refresh_cave_tools()
+	actor.holstered = true
+	actor.rod_in_hand = false
+	actor.crouching = false
+	actor.cave_pose = true
+	actor.last_pose.clear()
+	cave.advance(1.0 / Engine.physics_ticks_per_second, 0.0, false, false, player_health)
+	animal.begin_return_home()
+	animal.hide()
+	woods_drops.hide()
+	shot_range.clear()
+	held_fire.clear()
+	fire_pending = false
+	rifle_burst_shots = 0
+	notice_time = 0.0
+	fishing_notice.hide()
+	title_label.text = "Cave"
+	status.text = ""
+	cave_jump_hint.show()
+	_reset_cave_camera()
+	_update_ammo()
+	_update_world_action()
+	queue_redraw()
+
+
+func _leave_cave() -> void:
+	in_cave = false
+	cave.leave()
+	cave_drops.hide()
+	cave_jump_hint.hide()
+	actor.holstered = false
+	actor.rod_in_hand = fishing.backpack.held_item().get("gear") == STARTER_GEAR.ROD
+	actor.walking_surface = Callable()
+	actor.anchor_x = CAVE_MOUTH_X - 23.0
+	actor.facing = -1.0
+	actor.move_speed = 0.0
+	actor.last_pose.clear()
+	actor.advance(1.0 / Engine.physics_ticks_per_second, 0.0, CHARACTER.STAGE_LEFT, WOODS_RIGHT, player_health)
+	camera.position = Vector2(WOODS_WIDTH - HALF_VIEW, 270.0)
+	camera.force_update_scroll()
+	woods_drops.show()
+	animal.show()
+	if target != Target.DEER:
+		animal.hunter_active = true
+	title_label.text = "Woods"
+	notice_time = 0.0
+	fishing_notice.hide()
+	_update_ammo()
+	_update_world_action()
+	queue_redraw()
+
+
+func _reset_cave_camera() -> void:
+	camera.position = Vector2(HALF_VIEW, cave.feet_y - 151.0)
+	camera.force_update_scroll()
+	cave.update_lighting()
+
+
+func _cave_gear(kind: String) -> Dictionary:
+	var hand: Dictionary = fishing.backpack.held_item()
+	return hand if hand.get("gear") == kind else fishing.backpack.gear_item(kind)
+
+
+func _refresh_cave_tools() -> void:
+	cave.lantern = _cave_gear(STARTER_GEAR.LANTERN)
+	cave.shovel = _cave_gear(STARTER_GEAR.SHOVEL)
+	cave.lantern_level = int(cave.lantern.get("level", 0))
+	cave.shovel_level = int(cave.shovel.get("level", 0))
 
 
 func _switch_room(to_town: bool, dock_entry := INF) -> void:
@@ -687,6 +860,8 @@ func _harbor_floor_y(x: float) -> float:
 
 
 func _room_floor_y(x: float) -> float:
+	if in_cave:
+		return cave.drop_floor(x, cave.upper)
 	return _harbor_floor_y(x) if in_town else DECK_Y
 
 
@@ -777,10 +952,11 @@ func _update_world_action() -> void:
 	var action := _world_action()
 	context_button.visible = action != WorldAction.NONE
 	context_button.disabled = false
-	backpack_button.disabled = actor.fallen
-	crouch_button.disabled = actor.fallen or fishing.backpack.visible
+	var digging := in_cave and cave.dig_state == CAVE_ROOM.Dig.DIGGING
+	backpack_button.disabled = actor.fallen or digging
+	crouch_button.disabled = actor.fallen or fishing.backpack.visible or digging
 	crouch_button.button_pressed = actor.crouching
-	var needs_rod: bool = action == WorldAction.NONE and (in_town or not actor.rod_in_hand)
+	var needs_rod: bool = action == WorldAction.NONE and (in_town or in_cave or not actor.rod_in_hand)
 	fishing_button.text = "Cast  E / X" if action == WorldAction.NONE else "Use  E / X"
 	fishing_button.visible = not needs_rod and (action == WorldAction.NONE or not shoot_button.visible)
 	fishing_button.disabled = actor.fallen or fishing.backpack.visible or needs_rod \
@@ -797,8 +973,15 @@ func _update_world_action() -> void:
 		WorldAction.TOWN: context_button.text = "To the town  E / X"
 		WorldAction.WOODS: context_button.text = "To the woods  E / X"
 		WorldAction.SAIL: context_button.text = "Set Sail  E / X"
+		WorldAction.ENTER_CAVE:
+			context_button.text = "Enter the Cave  E / X"
+			anchor.x = CAVE_MOUTH_X
+		WorldAction.LEAVE_CAVE: context_button.text = "Exit the Cave  E / X"
+		WorldAction.DIG, WorldAction.COLLECT:
+			context_button.text = "Dig  E / X" if action == WorldAction.DIG else "Collect  E / X"
+			anchor = Vector2(CAVE_ROOM.MOUND_X, cave.base_floor(CAVE_ROOM.MOUND_X) - 48.0)
 		WorldAction.TAKE:
-			var drop: DROPPED_ITEMS.Drop = _room_drops().nearest(actor.anchor_x)
+			var drop := _nearest_drop()
 			context_button.text = "Take %s  E / X" % drop.item.label
 			anchor = drop.at - Vector2(0.0, 80.0)
 		WorldAction.SELL:
@@ -813,7 +996,7 @@ func _update_world_action() -> void:
 
 
 func _select_target(index: int) -> void:
-	if in_town:
+	if in_town or in_cave:
 		return
 	if fishing.active:
 		fishing.leave()
@@ -849,9 +1032,12 @@ func _update_player_health() -> void:
 
 func _update_ammo() -> void:
 	var item: Dictionary = fishing.backpack.held_item()
-	equipped_label.text = item.label if not item.is_empty() else ("G3" if actor.equipped == CHARACTER.Weapon.RIFLE else "Empty hands")
+	if in_cave:
+		equipped_label.text = actor.cave_tool.get("label", "Empty hands")
+	else:
+		equipped_label.text = item.label if not item.is_empty() else ("G3" if actor.equipped == CHARACTER.Weapon.RIFLE else "Empty hands")
 	fishing._update_reel_indicator()
-	var armed: bool = not in_town and not actor.fallen and not actor.rod_in_hand \
+	var armed: bool = not in_town and not in_cave and not actor.fallen and not actor.rod_in_hand \
 		and (actor.pistol_available or actor.equipped == CHARACTER.Weapon.RIFLE)
 	ammo_button.visible = armed
 	weapon_button.visible = armed
@@ -1023,6 +1209,15 @@ func _make_controls() -> void:
 	crouch_button.position = Vector2(22, 470)
 	crouch_button.toggle_mode = true
 	layer.add_child(crouch_button)
+	cave_jump_hint = Label.new()
+	cave_jump_hint.position = Vector2(22, 508)
+	cave_jump_hint.text = "Jump   W / A"
+	cave_jump_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cave_jump_hint.add_theme_font_size_override("font_size", 13)
+	cave_jump_hint.add_theme_color_override("font_outline_color", Color("#111923"))
+	cave_jump_hint.add_theme_constant_override("outline_size", 5)
+	cave_jump_hint.hide()
+	layer.add_child(cave_jump_hint)
 	context_button = _hud_button("", _command.bind("cast"), panel)
 	context_button.hide()
 	layer.add_child(context_button)
@@ -1082,7 +1277,7 @@ func _make_demo_menu(layer: CanvasLayer, panel: StyleBoxFlat) -> void:
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 5)
 	demo_menu.add_child(column)
-	for caption in ["Animal", "Rod", "Fall", "Reset"]:
+	for caption in ["Animal", "Rod", "Fall", "Reset", "Flashlight", "Shovel"]:
 		var button := _hud_button(caption, _click_demo_entry.bind(demo_entries.size()), panel)
 		button.add_theme_font_size_override("font_size", 12)
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -1104,7 +1299,7 @@ func _make_demo_menu(layer: CanvasLayer, panel: StyleBoxFlat) -> void:
 
 
 func _toggle_demo() -> void:
-	if not demo_tools_enabled or fishing.active or fishing.backpack.visible:
+	if not demo_tools_enabled or fishing.active or fishing.backpack.visible or (in_cave and cave.dig_state == CAVE_ROOM.Dig.DIGGING):
 		return
 	demo_menu.visible = not demo_menu.visible
 	if demo_menu.visible:
@@ -1121,11 +1316,22 @@ func _demo_rod() -> Dictionary:
 
 func _update_demo_menu() -> void:
 	target_picker.text = "Animal  ·  %s" % ANIMAL_NAMES[target]
-	target_picker.disabled = in_town
+	target_picker.disabled = in_town or in_cave
 	var item := _demo_rod()
 	demo_rod_button.text = "Rod  ·  Lv. %d" % item.level if not item.is_empty() else "Rod  ·  Out of reach"
-	demo_rod_button.disabled = item.is_empty()
-	demo_entries[2].disabled = in_town
+	demo_rod_button.disabled = item.is_empty() or in_cave
+	demo_entries[2].disabled = in_town or in_cave
+	for i in range(4, 6):
+		var button := demo_entries[i]
+		button.visible = in_cave
+		button.disabled = not in_cave
+		if in_cave:
+			var level := cave.lantern_level if i == 4 else cave.shovel_level
+			var name := "Flashlight" if i == 4 else "Shovel"
+			button.text = "%s  ·  Lv. %d" % [name, level] if level > 0 else "%s  ·  None" % name
+	if demo_entries[demo_index].disabled:
+		demo_index = 4 if in_cave else (1 if not demo_rod_button.disabled else 3)
+	demo_menu.reset_size()
 	for i in demo_entries.size():
 		demo_entries[i].add_theme_color_override("font_color", Color("#f0c981") if i == demo_index else Color("#ecedea"))
 
@@ -1159,6 +1365,17 @@ func _use_demo_entry(direction: int) -> void:
 		2, 3:
 			demo_menu.hide()
 			_command("fall" if demo_index == 2 else "reset")
+		4, 5:
+			var tool := STARTER_GEAR.LANTERN if demo_index == 4 else STARTER_GEAR.SHOVEL
+			var current := cave.lantern_level if demo_index == 4 else cave.shovel_level
+			var level := posmod(current + direction, 4)
+			if not fishing.backpack.set_demo_gear(tool, STARTER_GEAR.cave_tool(tool, level) if level > 0 else {}):
+				_show_fishing_notice("No room in backpack")
+			_refresh_cave_tools()
+			actor.cave_tool = cave.lantern
+			actor._pose(1.0 / Engine.physics_ticks_per_second)
+			cave.update_lighting()
+			_update_ammo()
 	_update_demo_menu()
 
 
@@ -1183,7 +1400,7 @@ func _poll_demo_pads() -> void:
 
 
 func _draw() -> void:
-	if at_sea:
+	if at_sea or in_cave:
 		return
 	if in_town:
 		draw_texture_rect(_town_art, Rect2(Vector2(WATERFRONT_LEFT, -51.0), _town_art.get_size()), false)
@@ -2076,7 +2293,7 @@ func _check_lake_fishing() -> String:
 		else:
 			if outcome == "drop":
 				fishing.interact()
-				fishing.backpack.move_cursor(Vector2i(2, 0))
+				fishing.backpack.move_cursor(LAKE_FISHING.FISHING_BACKPACK.PISTOL_START_CELL)
 				fishing.backpack.rotate()
 				if fishing.backpack.can_place():
 					return "A rotated preview must collide with an occupied cell."
