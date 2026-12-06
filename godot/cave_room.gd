@@ -14,12 +14,17 @@ const LEDGE_END := Vector2(1490, ORIGIN_Y + 424)
 const MOUND_X := 1206.0
 const MOUND_RANGE := 45.0
 const DAYLIGHT_REACH := 384.0
-const LAMP_RADII := [0.0, 233.0, 322.0, 435.0]
+const LAMP_REACH := [0.0, 252.0, 348.0, 460.0]
+const FLASH_TIME := .075
+const FLASH_RADIUS := 141.0
+const DIG_GLIMPSE := preload("res://world_units.gd").METRE * .90
 const DIG_TIMES := [0.0, 3.2, 2.3, 1.4]
 const JUMP_SPEED := 515.0
 const GRAVITY := 1150.0
 const GRAB_REACH := 102.0
-const CLIMB_DURATION := .43
+const HANG_SETTLE := .18
+const HANG_OFFSET := Vector2(-22, 94)
+const CLIMB_DURATION := .66
 const FLOOR_PROFILE := [
 	Vector2(0, 542), Vector2(485, 542), Vector2(637, 591),
 	Vector2(775, 637), Vector2(899, 680), Vector2(1265, 676),
@@ -39,6 +44,7 @@ var motion := Motion.GROUND
 var upper := false
 var may_grab := false
 var hang_time := 0.0
+var hang_start := Vector2.ZERO
 var climb_time := 0.0
 var dig_state := Dig.MOUND
 var dig_remaining := 0.0
@@ -47,8 +53,12 @@ var dig_x := 0.0
 var lantern_level := 0
 var shovel_level := 0
 var lantern: Dictionary = {}
+var prevent_auto_lantern := false
 var shovel: Dictionary = {}
 var find: Dictionary
+var find_hidden := false
+var flash_origin := Vector2.ZERO
+var flash_left := 0.0
 
 
 func _ready() -> void:
@@ -64,6 +74,25 @@ func _ready() -> void:
 	light = ShaderMaterial.new()
 	light.shader = LIGHT
 	shade.material = light
+	var rock := StaticBody2D.new()
+	rock.collision_mask = 0
+	add_child(rock)
+	for i in range(1, FLOOR_PROFILE.size()):
+		_add_rock_edge(rock, FLOOR_PROFILE[i - 1] + Vector2(0, ORIGIN_Y), FLOOR_PROFILE[i] + Vector2(0, ORIGIN_Y))
+	_add_rock_edge(rock, LEDGE_START, LEDGE_END)
+	_add_rock_edge(rock, LEDGE_START + Vector2(0, 24), LEDGE_END + Vector2(0, 24))
+	_add_rock_edge(rock, LEDGE_START, LEDGE_START + Vector2(0, 24))
+	_add_rock_edge(rock, LEDGE_END, LEDGE_END + Vector2(0, 24))
+	_add_rock_edge(rock, Vector2(RIGHT, ORIGIN_Y + 130), Vector2(RIGHT, base_floor(RIGHT)))
+
+
+func _add_rock_edge(rock: StaticBody2D, start: Vector2, end: Vector2) -> void:
+	var edge := SegmentShape2D.new()
+	edge.a = start
+	edge.b = end
+	var collision := CollisionShape2D.new()
+	collision.shape = edge
+	rock.add_child(collision)
 
 
 func base_floor(x: float) -> float:
@@ -86,6 +115,7 @@ func drop_floor(x: float, on_ledge: bool) -> float:
 func enter() -> void:
 	show()
 	shade.show()
+	prevent_auto_lantern = false
 	reset_traversal()
 
 
@@ -100,6 +130,7 @@ func reset_traversal() -> void:
 	upper = false
 	may_grab = false
 	vertical_speed = 0.0
+	flash_left = 0.0
 	if dig_state == Dig.DIGGING:
 		dig_state = Dig.MOUND
 		queue_redraw()
@@ -111,7 +142,8 @@ func reset_traversal() -> void:
 	actor.clear_cave_pose()
 
 
-func advance(delta: float, movement: float, jump: bool, bag_open: bool, health: int) -> void:
+func advance(delta: float, movement: float, jump: bool, bag_open: bool, health: int, running := false) -> void:
+	flash_left = maxf(0.0, flash_left - delta)
 	var grounded := motion == Motion.GROUND
 	var digging := dig_state == Dig.DIGGING
 	if not bag_open and jump and grounded and not actor.crouching and not digging:
@@ -123,7 +155,7 @@ func advance(delta: float, movement: float, jump: bool, bag_open: bool, health: 
 		if movement < -.2 or actor.crouching:
 			motion = Motion.AIR
 			may_grab = false
-		elif jump or (movement > .2 and hang_time > .16):
+		elif hang_time >= HANG_SETTLE and (jump or movement > .2):
 			motion = Motion.CLIMB
 			climb_time = 0.0
 	if digging and not bag_open:
@@ -134,9 +166,21 @@ func advance(delta: float, movement: float, jump: bool, bag_open: bool, health: 
 		queue_redraw()
 	var pinned := motion in [Motion.HANG, Motion.CLIMB]
 	var axis := 0.0 if bag_open or digging or pinned else movement
-	actor.cave_tool = shovel if dig_state == Dig.DIGGING else lantern
+	sync_held_tools()
 	actor.cave_dig_phase = (dig_duration - dig_remaining) * 1.8 if dig_state == Dig.DIGGING else -1.0
-	actor.advance(delta, axis, LEFT, RIGHT, health, _resolve_motion)
+	actor.advance(delta, axis, LEFT, RIGHT, health, _resolve_motion, running)
+
+
+func sync_held_tools() -> void:
+	var digging := dig_state == Dig.DIGGING
+	var holding_lantern: bool = not lantern.is_empty() and (actor.held_prop.texture == lantern.texture
+		or (actor.empty_handed() and not prevent_auto_lantern))
+	actor.cave_lamp = lantern if holding_lantern and not digging else {}
+	actor.cave_tool = shovel if digging else actor.cave_lamp
+
+
+func hands_busy() -> bool:
+	return motion in [Motion.HANG, Motion.CLIMB] or dig_state == Dig.DIGGING
 
 
 func _resolve_motion(previous_x: float, delta: float) -> void:
@@ -164,30 +208,34 @@ func _resolve_motion(previous_x: float, delta: float) -> void:
 				actor.anchor_x = LEDGE_START.x - 1.0 if previous_x < LEDGE_START.x else LEDGE_END.x + 1.0
 				on_shelf = false
 			if may_grab and x >= LEDGE_START.x - 35.0 and x <= LEDGE_START.x + 4.0 \
-					and x >= previous_x and actor.facing > 0.0 and feet_y > LEDGE_START.y + 36.0 \
+					and x >= previous_x and feet_y > LEDGE_START.y + 36.0 \
 					and feet_y <= LEDGE_START.y + GRAB_REACH:
 				motion = Motion.HANG
 				hang_time = 0.0
 				vertical_speed = 0.0
 				actor.move_speed = 0.0
-				actor.anchor_x = LEDGE_START.x - 19.0
-				feet_y = LEDGE_START.y + 92.0
+				actor.facing = 1.0
+				hang_start = Vector2(actor.anchor_x, feet_y)
 			elif on_shelf and previous_y <= shelf_y + 1.0 and feet_y >= shelf_y:
 				_land(shelf_y, true)
 			elif feet_y >= base_floor(x):
 				_land(base_floor(x), false)
+		Motion.HANG:
+			var settled := hang_start.lerp(LEDGE_START + HANG_OFFSET, smoothstep(0.0, HANG_SETTLE, hang_time))
+			actor.anchor_x = settled.x
+			feet_y = settled.y
 		Motion.CLIMB:
 			climb_time += delta
 			var fraction := clampf(climb_time / CLIMB_DURATION, 0.0, 1.0)
-			actor.anchor_x = LEDGE_START.x + lerpf(-19.0, 24.0, smoothstep(.38, 1.0, fraction))
-			feet_y = LEDGE_START.y + lerpf(92.0, -5.0, smoothstep(0.0, .85, fraction))
+			actor.anchor_x = LEDGE_START.x + lerpf(HANG_OFFSET.x, 27.0, smoothstep(.24, .92, fraction))
+			feet_y = LEDGE_START.y + lerpf(HANG_OFFSET.y, -1.0, smoothstep(0.0, .91, fraction))
 			if fraction >= 1.0:
 				_land(ledge_floor(actor.anchor_x), true)
 	actor.walking_surface = ledge_floor if upper else base_floor
 	actor.cave_feet = feet_y if motion != Motion.GROUND else INF
-	actor.cave_grip = LEDGE_START if motion == Motion.HANG else Vector2.INF
-	if motion == Motion.CLIMB and climb_time < CLIMB_DURATION * .64:
-		actor.cave_grip = LEDGE_START
+	actor.cave_grip = LEDGE_START if motion in [Motion.HANG, Motion.CLIMB] else Vector2.INF
+	actor.cave_hang_swing = sin(hang_time * 13.0) * exp(-hang_time * 4.5) if motion == Motion.HANG else 0.0
+	actor.cave_climb = climb_time / CLIMB_DURATION if motion == Motion.CLIMB else -1.0
 
 
 func _land(y: float, on_ledge: bool) -> void:
@@ -204,6 +252,7 @@ func near_mound() -> bool:
 
 func start_dig() -> void:
 	dig_state = Dig.DIGGING
+	prevent_auto_lantern = true
 	dig_duration = DIG_TIMES[shovel_level]
 	dig_remaining = dig_duration
 	actor.facing = 1.0 if actor.anchor_x <= MOUND_X else -1.0
@@ -216,20 +265,37 @@ func collect() -> void:
 	queue_redraw()
 
 
+func hide_find(hidden: bool) -> void:
+	find_hidden = hidden
+	queue_redraw()
+
+
+func muzzle_flash(at: Vector2) -> void:
+	flash_origin = at
+	flash_left = FLASH_TIME
+
+
 func update_lighting() -> void:
 	var viewport := get_viewport()
 	var world_to_screen := viewport.get_canvas_transform()
-	var source: Vector2 = actor.parts.hand.global_position
-	if actor.cave_grip != Vector2.INF or dig_state == Dig.DIGGING:
-		source = actor.parts.torso.global_position
-	else:
-		source.x += 17.0 * actor.facing
+	var lamp: Sprite2D = actor.cave_lamp_sprite()
 	var zoom: float = world_to_screen.x.length()
 	light.set_shader_parameter("view_size", viewport.get_visible_rect().size)
-	light.set_shader_parameter("lamp_position", world_to_screen * source)
+	if lamp != null:
+		var facing := -1.0 if lamp.flip_h else 1.0
+		var source := lamp.to_global(Vector2(lamp.texture.get_width() * .45 * facing, 0))
+		var direction := (world_to_screen.basis_xform(Vector2(facing, 0).rotated(lamp.global_rotation))).normalized()
+		light.set_shader_parameter("lamp_position", world_to_screen * source)
+		light.set_shader_parameter("lamp_direction", direction)
+	light.set_shader_parameter("lamp_reach", LAMP_REACH[lantern_level] * zoom if lamp != null else 0.0)
 	light.set_shader_parameter("mouth_x", (world_to_screen * Vector2.ZERO).x)
 	light.set_shader_parameter("daylight_reach", DAYLIGHT_REACH * zoom)
-	light.set_shader_parameter("lamp_radius", LAMP_RADII[lantern_level] * zoom)
+	light.set_shader_parameter("flash_position", world_to_screen * flash_origin)
+	light.set_shader_parameter("flash_radius", FLASH_RADIUS * zoom)
+	light.set_shader_parameter("flash_strength", .93 * ease(flash_left / FLASH_TIME, 2.2))
+	var player: Vector2 = actor.parts.torso.global_position + Vector2(0, 18)
+	light.set_shader_parameter("dig_position", world_to_screen * player)
+	light.set_shader_parameter("dig_radius", DIG_GLIMPSE * zoom if dig_state == Dig.DIGGING else 0.0)
 
 
 func _draw() -> void:
@@ -253,5 +319,6 @@ func _draw() -> void:
 	else:
 		draw_colored_polygon(PackedVector2Array([Vector2(-16, 0), Vector2(-10, 5),
 			Vector2(11, 4), Vector2(18, 0), Vector2(12, -4), Vector2(-9, -4)]), Color("#392a24"))
-		draw_texture_rect(find.texture, Rect2(-8, -11, 16, 12), false)
+		if not find_hidden:
+			draw_texture_rect(find.texture, Rect2(-8, -11, 16, 12), false)
 	draw_set_transform(Vector2.ZERO)

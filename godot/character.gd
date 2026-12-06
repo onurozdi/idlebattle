@@ -21,11 +21,12 @@ const RELOAD_DURATION := .82
 const RIFLE_RELOAD_DURATION := 1.04
 enum Weapon { PISTOL, RIFLE }
 const WEAPON_CAPACITIES := [MAGAZINE_CAPACITY, RIFLE_CAPACITY]
-const RUN_SPEED := 155.0
+const WALK_SPEED := 132.0
+const RUN_SPEED := 168.0
 const ACCELERATION := 930.0
 const WALK_HEALTH_THRESHOLD := 50
 const CROUCH_SPEED_SCALE := .36
-const WALK_STRIDE := 55.0
+const WALK_STRIDE := 68.0
 const RUN_STRIDE := 96.0
 const BOOT_SIZE := Vector2(20, 16)
 const BOOT_COLLAR := Vector2(5.5, 4.0)
@@ -108,8 +109,15 @@ var cave_prop: Sprite2D
 var cave_pose := false
 var cave_feet := INF
 var cave_grip := Vector2.INF
+var cave_hang_swing := 0.0
+var cave_climb := -1.0
 var cave_dig_phase := -1.0
 var cave_tool: Dictionary = {}
+var cave_lamp: Dictionary = {}
+var cave_lamp_clip: Sprite2D
+var pickup_prop: Sprite2D
+var pickup_target := Vector2.ZERO
+var pickup_fraction := -1.0
 var crouching := false
 var crouch_blend := 0.0
 var rod_lift := 0.0
@@ -143,6 +151,14 @@ func _ready() -> void:
 	cave_prop.z_index = 7
 	cave_prop.hide()
 	add_child(cave_prop)
+	cave_lamp_clip = Sprite2D.new()
+	cave_lamp_clip.z_index = 7
+	cave_lamp_clip.hide()
+	add_child(cave_lamp_clip)
+	pickup_prop = Sprite2D.new()
+	pickup_prop.z_index = 7
+	pickup_prop.hide()
+	add_child(pickup_prop)
 	_make_pistol()
 	var rifle := RIFLE_ART.new()
 	rifle.z_index = 7
@@ -203,6 +219,11 @@ func set_held_prop(item: Dictionary) -> void:
 	if item.is_empty():
 		held_prop.texture = null
 		return
+	held_prop.texture = _item_texture(item)
+	held_prop.scale = Vector2.ONE * (clampf(float(item.get("length", 23.0)), 15.0, 32.0) / held_prop.texture.get_width())
+
+
+func _item_texture(item: Dictionary) -> Texture2D:
 	var texture: Texture2D = item.get("texture", preload("res://assets/lake-fish.webp"))
 	var region: Rect2 = item.get("region", Rect2())
 	if region.has_area():
@@ -210,9 +231,24 @@ func set_held_prop(item: Dictionary) -> void:
 		atlas.atlas = texture
 		atlas.region = region
 		atlas.filter_clip = true
-		texture = atlas
-	held_prop.texture = texture
-	held_prop.scale = Vector2.ONE * (clampf(float(item.get("length", 23.0)), 15.0, 32.0) / texture.get_width())
+		return atlas
+	return texture
+
+
+func begin_ground_pickup(item: Dictionary, at: Vector2) -> void:
+	pickup_target = to_local(at)
+	pickup_fraction = 0.0
+	pickup_prop.texture = _item_texture(item)
+	var width := clampf(float(item.get("length", 23.0)), 15.0, 43.0)
+	pickup_prop.scale = Vector2.ONE * (width / pickup_prop.texture.get_width())
+	move_speed = 0.0
+	reload_time = -1.0
+	facing = 1.0 if pickup_target.x >= anchor_x else -1.0
+
+
+func end_ground_pickup() -> void:
+	pickup_fraction = -1.0
+	pickup_prop.hide()
 
 
 func magazine_capacity() -> int:
@@ -296,7 +332,8 @@ func fire_weapon() -> bool:
 	return true
 
 
-func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_RIGHT, health_percent := 100, terrain_step := Callable()) -> void:
+func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_RIGHT, health_percent := 100,
+		terrain_step := Callable(), running := true) -> void:
 	if fallen:
 		if not fall_settled:
 			_advance_fall(delta)
@@ -310,17 +347,22 @@ func advance(delta: float, movement: float, left := STAGE_LEFT, right := STAGE_R
 			reload_time = -1.0
 	var low_stance := crouching and not fishing_stance
 	crouch_blend = move_toward(crouch_blend, float(low_stance), delta * 7.0)
-	var speed_limit := RUN_SPEED * clampf(health_percent / 100.0, 0.0, 1.0)
+	var health_scale := clampf(health_percent / 100.0, 0.0, 1.0)
+	var speed_limit := (RUN_SPEED if running else WALK_SPEED) * health_scale
+	var speed_cap := RUN_SPEED * health_scale
 	if low_stance:
-		speed_limit *= CROUCH_SPEED_SCALE
-	run_blend = move_toward(run_blend, float(not low_stance and health_percent >= WALK_HEALTH_THRESHOLD), delta * 8.0)
+		speed_limit = WALK_SPEED * health_scale * CROUCH_SPEED_SCALE
+		speed_cap = speed_limit
+	run_blend = move_toward(run_blend, float(running and not low_stance and health_percent >= WALK_HEALTH_THRESHOLD), delta * 8.0)
 	if cast_time < 0.0:
-		var moving_with_aim := not holstered and not empty_handed() and not rod_in_hand and held_prop.texture == null
-		if not moving_with_aim and not is_zero_approx(movement) and not fishing_stance:
+		var fixed_facing := cave_grip != Vector2.INF or pickup_fraction >= 0.0
+		var aiming_lamp := not cave_lamp.is_empty() and not cave_tool.is_empty() and cave_dig_phase < 0.0
+		var moving_with_aim := aiming_lamp or (not holstered and not empty_handed() and not rod_in_hand and held_prop.texture == null)
+		if not fixed_facing and not moving_with_aim and not is_zero_approx(movement) and not fishing_stance:
 			facing = signf(movement)
-		elif moving_with_aim and not fishing_stance and absf(aim.x - anchor_x) > 14.0:
+		elif not fixed_facing and moving_with_aim and not fishing_stance and absf(aim.x - anchor_x) > 14.0:
 			facing = signf(aim.x - anchor_x)
-		move_speed = clampf(move_toward(move_speed, movement * speed_limit, delta * ACCELERATION), -speed_limit, speed_limit)
+		move_speed = clampf(move_toward(move_speed, movement * speed_limit, delta * ACCELERATION), -speed_cap, speed_cap)
 	else:
 		move_speed = 0.0
 		cast_time += delta
@@ -352,7 +394,8 @@ func _process(_delta: float) -> void:
 
 func _pose(delta: float) -> void:
 	var holding_rod := cast_time >= 0.0 or fishing_stance or rod_in_hand
-	var free_hands := empty_handed() or cave_pose
+	var cave_action := cave_pose and (not cave_tool.is_empty() or cave_grip != Vector2.INF)
+	var free_hands := empty_handed() or cave_action
 	var free_run := run_blend * (1.0 - crouch_blend) if free_hands else 0.0
 	var holding_rifle := not holding_rod and equipped == Weapon.RIFLE
 	var reload_frame := reload_time * RELOAD_DURATION / _reload_duration()
@@ -373,13 +416,21 @@ func _pose(delta: float) -> void:
 	var root := Vector2(anchor_x, _ground_at(anchor_x) - 50 + bob + knee_flex + 18.0 * crouch_blend)
 	if cave_feet < INF:
 		root.y = cave_feet - 50.0
-		lean = -.12 if cave_grip != Vector2.INF else .13
+		lean = -.12 + cave_hang_swing * .13 if cave_grip != Vector2.INF else .13
+		if cave_climb >= 0.0:
+			var over_edge := smoothstep(.18, .65, cave_climb) * (1.0 - smoothstep(.84, 1.0, cave_climb))
+			root.y += 19.0 * over_edge
+			lean = lerpf(lean, .62, over_edge)
 	elif cave_dig_phase >= 0.0:
 		var stroke := (1.0 - cos(cave_dig_phase * TAU)) * .5
 		lean = lerpf(.30, .70, stroke)
 		root.y += lerpf(7.0, 30.0, stroke)
 	elif cave_pose:
 		root.y += sin(elapsed * 3.6) * .85 * (1.0 - gait_weight)
+	if pickup_fraction >= 0.0:
+		var bend := smoothstep(0.0, .43, pickup_fraction) * (1.0 - smoothstep(.53, 1.0, pickup_fraction))
+		root.y = _ground_at(anchor_x) - 50.0 + 37.0 * bend
+		lean = .94 * bend
 	_move_part("hips", root, lean, delta)
 	_move_part("torso", root, lean, delta)
 	_move_part("head", root + _flip(Vector2(-1, -35).rotated(lean)), lean * .4, delta)
@@ -388,7 +439,12 @@ func _pose(delta: float) -> void:
 	_pose_leg("far", fposmod(gait_phase + .5, 1.0), root + _flip(Vector2(-4.0, 0.0)), travel, delta, free_run)
 
 	var shoulder := root + _flip(Vector2(-4, -29).rotated(lean))
-	if cave_pose:
+	cave_prop.hide()
+	cave_lamp_clip.hide()
+	if pickup_fraction >= 0.0:
+		_pose_pickup(shoulder, delta)
+		return
+	if cave_action:
 		_pose_cave_arms(shoulder, delta, free_run)
 		return
 	if free_hands or held_prop.texture != null:
@@ -506,46 +562,90 @@ func clear_cave_pose() -> void:
 	cave_pose = false
 	cave_feet = INF
 	cave_grip = Vector2.INF
+	cave_hang_swing = 0.0
+	cave_climb = -1.0
 	cave_dig_phase = -1.0
 	cave_tool = {}
+	cave_lamp = {}
 	cave_prop.hide()
+	cave_lamp_clip.hide()
 
 
 func _pose_cave_arms(shoulder: Vector2, delta: float, free_run: float) -> void:
 	held_prop.hide()
 	_pose_relaxed_arms(shoulder, delta, free_run)
-	var holding_tool := not cave_tool.is_empty() and cave_grip == Vector2.INF
-	cave_prop.visible = holding_tool
-	if not holding_tool and cave_grip == Vector2.INF:
-		return
-	var hand_target := shoulder + _flip(Vector2(23.0, 9.0))
-	var tool_angle := -.07
-	if cave_dig_phase >= 0.0:
+	var gripping := cave_grip != Vector2.INF
+	var digging := cave_dig_phase >= 0.0
+	var holding_light := not gripping and not digging and not cave_lamp.is_empty()
+	if gripping:
+		var left_hand: Vector2 = parts.hand.position
+		var right_hand: Vector2 = parts.far_hand.position
+		var near_release := smoothstep(.72, .99, cave_climb)
+		var far_release := smoothstep(.59, .88, cave_climb)
+		_reach_arm("near", shoulder, (cave_grip + Vector2(2, 1)).lerp(left_hand, near_release), -.42, delta)
+		_reach_arm("far", shoulder + _flip(Vector2(5, 2)), (cave_grip + Vector2(8, 1)).lerp(right_hand, far_release), -.32, delta)
+	elif digging:
 		var stroke := (1.0 - cos(cave_dig_phase * TAU)) * .5
-		hand_target = shoulder + _flip(Vector2(lerpf(15.0, 26.0, stroke), lerpf(1.0, 19.0, stroke)))
-		tool_angle = lerpf(-1.4, 1.08, stroke)
-	elif cave_grip != Vector2.INF:
-		hand_target = cave_grip + Vector2(2.0, 1.0)
-	for far in [false, true]:
-		if far and cave_grip == Vector2.INF:
-			continue
-		var side := "far" if far else "near"
-		var pivot := shoulder + _flip(Vector2(5, 2)) if far else shoulder
-		var reach := _flip(hand_target - pivot + Vector2(6.0, 2.0) * float(far)).limit_length(ARM + FOREARM - .05)
-		var upper := _elbow_angle(reach, maxf(5.0, reach.length()))
-		var elbow := pivot + _down(ARM, upper)
-		var hand := pivot + _flip(reach)
-		var fore := _flip(hand - elbow).angle() - PI * .5
-		_move_part(side + "_arm", pivot, upper, delta)
-		_move_part(side + "_forearm", elbow, fore, delta)
-		_move_part("far_hand" if far else "hand", hand, tool_angle, delta)
-	if holding_tool:
-		cave_prop.texture = cave_tool.texture
-		var handle := 12.0 if cave_dig_phase >= 0.0 else 7.0
-		cave_prop.position = parts.hand.position + _flip(Vector2(handle, 1).rotated(tool_angle))
-		cave_prop.rotation = tool_angle * facing
-		cave_prop.flip_h = facing < 0.0
-		cave_prop.scale = Vector2.ONE * (1.73 if cave_dig_phase >= 0.0 else .86)
+		var target := shoulder + _flip(Vector2(lerpf(15.0, 26.0, stroke), lerpf(1.0, 19.0, stroke)))
+		var angle := lerpf(-1.4, 1.08, stroke)
+		var hand := _reach_arm("near", shoulder, target, angle, delta)
+		_reach_arm("far", shoulder + _flip(Vector2(5, 2)), hand - _flip(Vector2.from_angle(angle)) * 7.0, angle, delta)
+		_place_cave_prop(cave_prop, cave_tool.texture, hand, _flip(Vector2.from_angle(angle)), 12.0, 1.73)
+	elif holding_light:
+		var direction := _lamp_direction(shoulder)
+		var hand := _reach_arm("near", shoulder, shoulder + direction * 24.0, _flip(direction).angle(), delta)
+		_place_cave_prop(cave_prop, cave_lamp.texture, hand, direction, 6.0, .86)
+	if not cave_lamp.is_empty() and not holding_light:
+		var origin: Vector2 = parts.torso.position + _flip(Vector2(9, -20))
+		_place_cave_prop(cave_lamp_clip, cave_lamp.texture, origin, _lamp_direction(origin), 2.0, .66)
+
+
+func _reach_arm(side: String, pivot: Vector2, target: Vector2, hand_angle: float, delta: float) -> Vector2:
+	var reach := _flip(target - pivot).limit_length(ARM + FOREARM - .05)
+	var upper := _elbow_angle(reach, maxf(5.0, reach.length()))
+	var elbow := pivot + _down(ARM, upper)
+	var hand := pivot + _flip(reach)
+	var fore := _flip(hand - elbow).angle() - PI * .5
+	_move_part(side + "_arm", pivot, upper, delta)
+	_move_part(side + "_forearm", elbow, fore, delta)
+	_move_part("far_hand" if side == "far" else "hand", hand, hand_angle, delta)
+	return hand
+
+
+func _pose_pickup(shoulder: Vector2, delta: float) -> void:
+	held_prop.hide()
+	_pose_relaxed_arms(shoulder, delta, 0.0)
+	var reach := smoothstep(.10, .43, pickup_fraction) * (1.0 - smoothstep(.53, .91, pickup_fraction))
+	var resting: Vector2 = parts.hand.position
+	var hand := _reach_arm("near", shoulder, resting.lerp(pickup_target, reach), .45 * reach, delta)
+	pickup_prop.visible = pickup_fraction >= .45
+	pickup_prop.position = hand.lerp(pickup_target, 1.0 - smoothstep(.45, .56, pickup_fraction))
+	pickup_prop.rotation = -.18 * facing * smoothstep(.46, .94, pickup_fraction)
+	if not cave_lamp.is_empty():
+		var origin: Vector2 = parts.torso.position + _flip(Vector2(9, -20))
+		_place_cave_prop(cave_lamp_clip, cave_lamp.texture, origin, _lamp_direction(origin), 2.0, .66)
+
+
+func _lamp_direction(origin: Vector2) -> Vector2:
+	var to_cursor := to_local(aim) - origin
+	return to_cursor.normalized() if to_cursor.length() > 10.0 else Vector2(facing, 0)
+
+
+func _place_cave_prop(prop: Sprite2D, texture: Texture2D, pivot: Vector2, direction: Vector2, offset: float, art_scale: float) -> void:
+	prop.texture = texture
+	prop.position = pivot + direction * offset
+	prop.flip_h = facing < 0.0
+	prop.rotation = direction.angle() if facing > 0.0 else direction.angle() + PI
+	prop.scale = Vector2.ONE * art_scale
+	prop.show()
+
+
+func cave_lamp_sprite() -> Sprite2D:
+	if cave_lamp.is_empty():
+		return null
+	if cave_lamp_clip.visible:
+		return cave_lamp_clip
+	return cave_prop if cave_prop.visible else null
 
 
 
@@ -598,6 +698,13 @@ func _pose_leg(side: String, phase: float, hip: Vector2, travel: float, delta: f
 		roll = -.25 if near else .22
 		pivot = Vector2(BOOT_HEEL, BOOT_SOLE)
 		ankle_target = Vector2(11.0 if near else -9.0, cave_feet - hip.y - (15.0 if near else 8.0))
+		if cave_grip != Vector2.INF:
+			ankle_target.x += cave_hang_swing * (12.0 if near else 15.0)
+			if cave_climb >= 0.0:
+				var step := smoothstep(.27, .69, cave_climb) if near else smoothstep(.63, .99, cave_climb)
+				var rock := _flip(cave_grip + Vector2(16.0 if near else 26.0, -1.0) - hip)
+				ankle_target = ankle_target.lerp(rock, step)
+				roll = lerpf(roll, .05, step)
 	ankle_target -= pivot.rotated(roll)
 	var min_reach := sqrt(LEG * LEG + SHIN * SHIN + 2.0 * LEG * SHIN * cos(KNEE_LIMIT))
 	var reach := clampf(ankle_target.length(), min_reach, LEG + SHIN - .05)
@@ -721,6 +828,7 @@ func fall(push_direction := 0.0) -> void:
 	if fallen:
 		return
 	fallen = true
+	end_ground_pickup()
 	stop_cast()
 	reload_time = -1.0
 	fishing_stance = false

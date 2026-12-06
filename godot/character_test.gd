@@ -28,6 +28,7 @@ const RIFLE_INTERVAL := .20
 const RIFLE_SPREAD_PER_SHOT := .65
 const RIFLE_MAX_EXTRA_SPREAD := 7.0
 const EXIT_RANGE := 34.0
+const PICKUP_DURATION := .66
 const MARKET_X := 735.0
 const WATERFRONT_LEFT := -1010.0
 const BOAT_WALK_LIMIT := -805.0
@@ -61,6 +62,9 @@ var town_drops: Node2D
 var cave_drops: Node2D
 var cave: CAVE_ROOM
 var pickup: DROPPED_ITEMS.Drop
+var pickup_item: Dictionary = {}
+var pickup_time := -1.0
+var pickup_stand_x := 0.0
 var in_town := false
 var in_cave := false
 var jump_requested := false
@@ -196,10 +200,6 @@ func _physics_process(delta: float) -> void:
 	town_drops.advance(delta)
 	if cave_drops != null:
 		cave_drops.advance(delta)
-	if pickup != null and (not fishing.backpack.pending_ground or not _room_drops().is_available(pickup)):
-		if fishing.backpack.pending_ground:
-			fishing.backpack.close()
-		pickup = null
 	if fishing.active:
 		_advance_fishing(delta)
 		return
@@ -210,10 +210,12 @@ func _physics_process(delta: float) -> void:
 		aim_point = get_global_mouse_position()
 	var movement := float(Input.is_physical_key_pressed(KEY_RIGHT) or Input.is_physical_key_pressed(KEY_D))
 	movement -= float(Input.is_physical_key_pressed(KEY_LEFT) or Input.is_physical_key_pressed(KEY_A))
+	var running := Input.is_physical_key_pressed(KEY_SHIFT)
 	for pad: int in Input.get_connected_joypads():
 		var axis := Input.get_joy_axis(pad, JOY_AXIS_LEFT_X)
 		if absf(axis) > .22:
 			movement = axis
+		running = running or Input.get_joy_axis(pad, JOY_AXIS_TRIGGER_LEFT) > .48
 		var look := Vector2(Input.get_joy_axis(pad, JOY_AXIS_RIGHT_X), Input.get_joy_axis(pad, JOY_AXIS_RIGHT_Y))
 		if look.length() > .26:
 			mouse_aim = false
@@ -233,23 +235,23 @@ func _physics_process(delta: float) -> void:
 		_set_fire_input(pad, Input.get_joy_axis(pad, JOY_AXIS_TRIGGER_RIGHT) > .45)
 	if at_sea or fishing.active:
 		return
+	if pickup_time >= 0.0:
+		_advance_ground_pickup(delta)
+		movement = 0.0
+		jump_requested = false
 	var bag_open: bool = fishing.backpack.visible
+	var wants_fire: bool = not in_town and not bag_open and pickup_time < 0.0 \
+		and (fire_pending or (actor.equipped == CHARACTER.Weapon.RIFLE and not held_fire.is_empty()))
+	actor.aim = aim_point
 	if in_cave:
-		cave.advance(delta, movement, jump_requested, bag_open, player_health)
+		cave.advance(delta, movement, jump_requested, bag_open, player_health, running)
 		jump_requested = false
 		animal.return_home(delta)
-		_follow_camera(delta)
-		cave.update_lighting()
-		_update_ammo()
-		_update_world_action()
-		return
-	var wants_fire: bool = not in_town and not bag_open and (fire_pending or (actor.equipped == CHARACTER.Weapon.RIFLE and not held_fire.is_empty()))
-	actor.aim = aim_point
-	if in_town:
-		actor.advance(delta, 0.0 if bag_open else movement, BOAT_WALK_LIMIT, CHARACTER.STAGE_RIGHT, player_health)
+	elif in_town:
+		actor.advance(delta, 0.0 if bag_open else movement, BOAT_WALK_LIMIT, CHARACTER.STAGE_RIGHT, player_health, Callable(), running)
 		animal.return_home(delta)
 	else:
-		_advance_combatants(delta, 0.0 if bag_open else movement)
+		_advance_combatants(delta, 0.0 if bag_open else movement, running)
 	_follow_camera(delta)
 	shot_cooldown = maxf(0.0, shot_cooldown - delta)
 	fire_pending = false
@@ -258,11 +260,13 @@ func _physics_process(delta: float) -> void:
 	if wants_fire and shot_cooldown <= .00001:
 		_fire()
 	shot_range.advance(delta)
+	if in_cave:
+		cave.update_lighting()
 	_update_ammo()
 	_update_world_action()
 	if actor.fallen:
 		status.text = "Player down" if player_health == 0 else "Ragdoll"
-	elif in_town:
+	elif in_town or in_cave:
 		status.text = "Crouching" if actor.crouching else ""
 	elif animal.fallen:
 		status.text = "%s down" % ANIMAL_NAMES[target]
@@ -298,6 +302,8 @@ func _inventory_safe_camera_x() -> float:
 
 func _inventory_visibility_changed() -> void:
 	inventory_dock.visible = fishing.backpack.visible
+	if not fishing.backpack.visible and not pickup_item.is_empty():
+		_clear_ground_pickup()
 	if fishing.backpack.visible:
 		inventory_dock.position = Vector2(fishing.backpack.position.x - 3.0, 0.0)
 		inventory_dock.size = get_viewport_rect().size - inventory_dock.position
@@ -382,7 +388,7 @@ func _advance_fishing(delta: float) -> void:
 	queue_redraw()
 
 
-func _advance_combatants(delta: float, movement: float) -> void:
+func _advance_combatants(delta: float, movement: float, running := true) -> void:
 	var left := CHARACTER.STAGE_LEFT
 	var right := WOODS_RIGHT
 	var blocks_player := target == Target.BEAR or target == Target.BOAR
@@ -398,7 +404,7 @@ func _advance_combatants(delta: float, movement: float) -> void:
 				right = minf(right, stop_x)
 			else:
 				left = maxf(left, stop_x)
-	actor.advance(delta, movement, left, right, player_health)
+	actor.advance(delta, movement, left, right, player_health, Callable(), running)
 	if not blocks_player:
 		animal.advance(delta, actor.anchor_x)
 	match target:
@@ -408,7 +414,7 @@ func _advance_combatants(delta: float, movement: float) -> void:
 
 
 func _set_fire_input(source: Variant, pressed: bool) -> void:
-	if in_cave:
+	if in_town:
 		return
 	if pressed:
 		if not held_fire.has(source):
@@ -524,7 +530,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_TAB: _command("demo")
 			KEY_UP, KEY_W: _command("jump")
 			KEY_SPACE:
-				if in_cave:
+				if in_cave and not actor.weapon.visible:
 					_command("jump")
 				else:
 					_set_fire_input("key", true)
@@ -538,6 +544,8 @@ func _command(command: String, source: Variant = null) -> void:
 	if at_sea:
 		if command == "cast":
 			_moor_boat()
+		return
+	if pickup_time >= 0.0:
 		return
 	if command == "demo":
 		_toggle_demo()
@@ -559,7 +567,9 @@ func _command(command: String, source: Variant = null) -> void:
 		if command == "cast":
 			fishing.interact()
 		return
-	if (in_town or in_cave) and command in ["fall", "reload", "switch_weapon", "fire", "drag"]:
+	if in_town and command in ["fall", "reload", "switch_weapon", "fire"]:
+		return
+	if in_cave and (command == "fall" or (cave.hands_busy() and command in ["reload", "switch_weapon", "fire"])):
 		return
 	match command:
 		"cast": _use_world_action(source)
@@ -612,7 +622,7 @@ func _room_drops() -> Node2D:
 
 
 func _switch_demo_weapon() -> bool:
-	if actor.fallen or actor.reload_time >= 0.0 or actor.cast_time >= 0.0:
+	if in_town or actor.fallen or actor.reload_time >= 0.0 or actor.cast_time >= 0.0:
 		return false
 	if actor.equipped == CHARACTER.Weapon.RIFLE:
 		return fishing.backpack.equip_gear(STARTER_GEAR.PISTOL)
@@ -639,7 +649,6 @@ func _held_item_changed(item: Dictionary) -> void:
 	if actor.rod_in_hand:
 		fishing._set_rod(int(item.level) - 1)
 	if in_cave:
-		actor.rod_in_hand = false
 		_refresh_cave_tools()
 	_update_ammo()
 
@@ -663,12 +672,55 @@ func _finish_pickup() -> void:
 		cave.collect()
 	else:
 		_room_drops().take(pickup)
-	pickup = null
+	_clear_ground_pickup()
 	fishing.backpack.close()
 
 
+func _begin_ground_pickup(item: Dictionary, at: Vector2) -> void:
+	pickup_item = item
+	pickup_time = 0.0
+	actor.begin_ground_pickup(item, at)
+	pickup_stand_x = at.x - actor.facing * 24.0
+	if pickup != null:
+		pickup.reserved = true
+	fire_pending = false
+	held_fire.clear()
+	_update_world_action()
+
+
+func _advance_ground_pickup(delta: float) -> void:
+	if actor.fallen:
+		_clear_ground_pickup()
+		return
+	pickup_time = minf(PICKUP_DURATION, pickup_time + delta)
+	actor.pickup_fraction = pickup_time / PICKUP_DURATION
+	if actor.pickup_fraction < .40:
+		actor.anchor_x = move_toward(actor.anchor_x, pickup_stand_x, delta * 156.0)
+	elif actor.pickup_fraction >= .45:
+		if pickup != null:
+			pickup.hidden_from_floor = true
+		elif not cave.find_hidden:
+			cave.hide_find(true)
+	if pickup_time >= PICKUP_DURATION:
+		pickup_time = -1.0
+		actor.end_ground_pickup()
+		fishing.backpack.open_catch(pickup_item, true)
+
+
+func _clear_ground_pickup() -> void:
+	if pickup != null:
+		pickup.reserved = false
+		pickup.hidden_from_floor = false
+	elif in_cave and not pickup_item.is_empty():
+		cave.hide_find(false)
+	pickup = null
+	pickup_item = {}
+	pickup_time = -1.0
+	actor.end_ground_pickup()
+
+
 func _world_action() -> WorldAction:
-	if at_sea or actor.fallen or fishing.active or fishing.backpack.visible:
+	if at_sea or actor.fallen or fishing.active or fishing.backpack.visible or pickup_time >= 0.0:
 		return WorldAction.NONE
 	if in_cave:
 		if cave.motion != CAVE_ROOM.Motion.GROUND or cave.dig_state == CAVE_ROOM.Dig.DIGGING:
@@ -705,8 +757,7 @@ func _use_world_action(source: Variant = null) -> void:
 		WorldAction.WOODS: _switch_room(false)
 		WorldAction.TAKE:
 			pickup = _nearest_drop()
-			fishing.backpack.open_catch(pickup.item, true)
-			context_button.hide()
+			_begin_ground_pickup(pickup.item, pickup.at)
 		WorldAction.SELL:
 			cash += fishing.backpack.sell_fish()
 			_update_world_action()
@@ -719,12 +770,13 @@ func _use_world_action(source: Variant = null) -> void:
 			else:
 				notice_time = 0.0
 				fishing_notice.hide()
+				if fishing.backpack.held_item().get("gear") == STARTER_GEAR.LANTERN:
+					fishing.backpack.stow_held()
 				cave.start_dig()
 				actor.move_speed = 0.0
 				_update_world_action()
 		WorldAction.COLLECT:
-			fishing.backpack.open_catch(cave.find, true)
-			context_button.hide()
+			_begin_ground_pickup(cave.find, Vector2(CAVE_ROOM.MOUND_X, cave.base_floor(CAVE_ROOM.MOUND_X) - 5.0))
 		WorldAction.NONE:
 			if not in_town and not in_cave:
 				_enter_fishing(source)
@@ -743,10 +795,11 @@ func _enter_cave() -> void:
 	cave.enter()
 	cave_drops.show()
 	_refresh_cave_tools()
-	actor.holstered = true
-	actor.rod_in_hand = false
+	actor.holstered = false
 	actor.crouching = false
 	actor.cave_pose = true
+	mouse_aim = true
+	actor.aim = Vector2(CAVE_ROOM.SPAWN_X + 160.0, CAVE_ROOM.ORIGIN_Y + 440.0)
 	actor.last_pose.clear()
 	cave.advance(1.0 / Engine.physics_ticks_per_second, 0.0, false, false, player_health)
 	animal.begin_return_home()
@@ -773,7 +826,6 @@ func _leave_cave() -> void:
 	cave_drops.hide()
 	cave_jump_hint.hide()
 	actor.holstered = false
-	actor.rod_in_hand = fishing.backpack.held_item().get("gear") == STARTER_GEAR.ROD
 	actor.walking_surface = Callable()
 	actor.anchor_x = CAVE_MOUTH_X - 23.0
 	actor.facing = -1.0
@@ -818,6 +870,9 @@ func _switch_room(to_town: bool, dock_entry := INF) -> void:
 	elif not to_town and _lake_art == null:
 		_lake_art = load(LAKE_PATH)
 	in_town = to_town
+	fishing.backpack.allow_firearms = not to_town
+	if to_town and fishing.backpack.held_item().get("gear") == STARTER_GEAR.PISTOL:
+		fishing.backpack.stow_held()
 	actor.walking_surface = _harbor_floor_y if to_town else Callable()
 	actor.holstered = to_town
 	actor.move_speed = 0.0
@@ -848,6 +903,7 @@ func _switch_room(to_town: bool, dock_entry := INF) -> void:
 	rifle_burst_shots = 0
 	title_label.text = "Harbor Town" if to_town else "Woods"
 	_update_player_health()
+	_update_ammo()
 	for button in combat_buttons:
 		button.disabled = to_town
 	_update_world_action()
@@ -953,8 +1009,8 @@ func _update_world_action() -> void:
 	context_button.visible = action != WorldAction.NONE
 	context_button.disabled = false
 	var digging := in_cave and cave.dig_state == CAVE_ROOM.Dig.DIGGING
-	backpack_button.disabled = actor.fallen or digging
-	crouch_button.disabled = actor.fallen or fishing.backpack.visible or digging
+	backpack_button.disabled = actor.fallen or digging or pickup_time >= 0.0
+	crouch_button.disabled = actor.fallen or fishing.backpack.visible or digging or pickup_time >= 0.0
 	crouch_button.button_pressed = actor.crouching
 	var needs_rod: bool = action == WorldAction.NONE and (in_town or in_cave or not actor.rod_in_hand)
 	fishing_button.text = "Cast  E / X" if action == WorldAction.NONE else "Use  E / X"
@@ -1032,13 +1088,19 @@ func _update_player_health() -> void:
 
 func _update_ammo() -> void:
 	var item: Dictionary = fishing.backpack.held_item()
-	if in_cave:
-		equipped_label.text = actor.cave_tool.get("label", "Empty hands")
+	var weapon_equipped: bool = actor.pistol_available or actor.equipped == CHARACTER.Weapon.RIFLE
+	if in_town and weapon_equipped:
+		equipped_label.text = "Holstered"
+	elif in_cave and not actor.cave_tool.is_empty():
+		equipped_label.text = actor.cave_tool.label
 	else:
 		equipped_label.text = item.label if not item.is_empty() else ("G3" if actor.equipped == CHARACTER.Weapon.RIFLE else "Empty hands")
 	fishing._update_reel_indicator()
-	var armed: bool = not in_town and not in_cave and not actor.fallen and not actor.rod_in_hand \
-		and (actor.pistol_available or actor.equipped == CHARACTER.Weapon.RIFLE)
+	var armed: bool = not in_town and not actor.fallen and not actor.rod_in_hand and weapon_equipped
+	if pickup_time >= 0.0:
+		armed = false
+	if in_cave and cave.hands_busy():
+		armed = false
 	ammo_button.visible = armed
 	weapon_button.visible = armed
 	shoot_button.visible = armed
@@ -1075,6 +1137,8 @@ func _fire() -> void:
 	var extra_spread := _rifle_extra_spread() if rifle else 0.0
 	var direction := SHOT_RANGE.spread_direction(barrel, _shooting_level(), randf_range(-1.0, 1.0), extra_spread)
 	shot_range.shoot(muzzle.global_position, direction, .65 if rifle else 1.0)
+	if in_cave:
+		cave.muzzle_flash(muzzle.global_position)
 	shot_cooldown = RIFLE_INTERVAL if rifle else PISTOL_INTERVAL
 	if rifle and actor.reload_time < 0.0 and not held_fire.is_empty():
 		rifle_burst_shots += 1
@@ -1211,7 +1275,7 @@ func _make_controls() -> void:
 	layer.add_child(crouch_button)
 	cave_jump_hint = Label.new()
 	cave_jump_hint.position = Vector2(22, 508)
-	cave_jump_hint.text = "Jump   W / A"
+	cave_jump_hint.text = "Jump W / A   ·   Run Shift / LT"
 	cave_jump_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cave_jump_hint.add_theme_font_size_override("font_size", 13)
 	cave_jump_hint.add_theme_color_override("font_outline_color", Color("#111923"))
@@ -1372,7 +1436,7 @@ func _use_demo_entry(direction: int) -> void:
 			if not fishing.backpack.set_demo_gear(tool, STARTER_GEAR.cave_tool(tool, level) if level > 0 else {}):
 				_show_fishing_notice("No room in backpack")
 			_refresh_cave_tools()
-			actor.cave_tool = cave.lantern
+			cave.sync_held_tools()
 			actor._pose(1.0 / Engine.physics_ticks_per_second)
 			cave.update_lighting()
 			_update_ammo()
@@ -1872,6 +1936,7 @@ func _check_gear_inventory() -> String:
 			woods_drops.advance(dt)
 		actor.anchor_x = drop.at.x
 		_command("cast")
+		_advance_ground_pickup(PICKUP_DURATION)
 		if not bag.pending_ground:
 			return "Dropped gear must remain recoverable on dry ground."
 		bag.cursor = cell
@@ -1907,6 +1972,7 @@ func _check_inventory_drops() -> String:
 		return "Dropping a stored item on land must remove it from the bag and leave a pickup."
 	actor.anchor_x = drop.at.x
 	_command("cast")
+	_advance_ground_pickup(PICKUP_DURATION)
 	if not backpack.pending_ground or not town_drops.is_available(drop):
 		return "Take must open placement while the dropped item remains on land."
 	backpack.confirm()

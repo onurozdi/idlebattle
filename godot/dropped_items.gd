@@ -20,6 +20,8 @@ class Drop:
 	var age := 0.0
 	var size: Vector2
 	var surface_at: Callable
+	var reserved := false
+	var hidden_from_floor := false
 
 var drops: Array[Drop] = []
 var horizontal_limits := Vector2(-INF, INF)
@@ -49,6 +51,8 @@ func advance(delta: float) -> void:
 	for index in range(drops.size() - 1, -1, -1):
 		var drop := drops[index]
 		if drop.settled:
+			if drop.reserved:
+				continue
 			drop.age += delta
 			var lifetime := WATER_SPLASH.DURATION if drop.water else PICKUP_TIME + FADE_TIME
 			if drop.age >= lifetime:
@@ -100,7 +104,7 @@ func nearest(at: float, floor_y := INF) -> Drop:
 	var distance := PICKUP_RANGE
 	for drop in drops:
 		var gap := absf(drop.at.x - at)
-		if gap <= distance and (floor_y == INF or absf(floor_y - drop.surface_y) < PICKUP_RANGE) and is_available(drop):
+		if not drop.reserved and gap <= distance and (floor_y == INF or absf(floor_y - drop.surface_y) < PICKUP_RANGE) and is_available(drop):
 			result = drop
 			distance = gap
 	return result
@@ -117,6 +121,8 @@ func _roll_scale(drop: Drop) -> float:
 
 func _draw() -> void:
 	for drop in drops:
+		if drop.hidden_from_floor:
+			continue
 		if drop.water and drop.settled:
 			WATER_SPLASH.draw(self, drop.at, drop.age, clampf(drop.size.x / 34.0, .72, 1.60))
 			continue

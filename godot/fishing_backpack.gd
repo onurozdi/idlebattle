@@ -20,6 +20,7 @@ var cursor := Vector2i.ZERO
 var vertical := false
 var moving_index := -1
 var pending_ground := false
+var allow_firearms := true
 var summary: Label
 var details: Label
 var footprint_label: Label
@@ -126,7 +127,7 @@ func held_item() -> Dictionary:
 
 func equip_gear(kind: String) -> bool:
 	if held_item().get("gear") == kind:
-		return true
+		return _can_equip(held_item())
 	for entry in items:
 		if entry.fish.get("gear") == kind:
 			return _equip_at(entry.cell)
@@ -138,6 +139,8 @@ func _equip_at(cell: Vector2i) -> bool:
 	if index < 0:
 		return false
 	var entry := items[index]
+	if not _can_equip(entry.fish):
+		return false
 	items.remove_at(index)
 	if not held_entry.is_empty() and not _store_entry(held_entry):
 		items.insert(index, entry)
@@ -384,7 +387,7 @@ func _refresh() -> void:
 	var item: Dictionary = pending if placing else (items[index].fish if index >= 0 else {})
 	equip_button.visible = not placing
 	move_button.visible = not placing
-	equip_button.disabled = index < 0
+	equip_button.disabled = index < 0 or not _can_equip(item)
 	move_button.disabled = index < 0
 	rotate_button.visible = placing
 	place_button.visible = placing
@@ -401,6 +404,10 @@ func _refresh() -> void:
 			footprint_label.text += " · Doesn't fit here"
 	footprint_label.modulate = Color("#ff9788") if placing and not fits else Color.WHITE
 	queue_redraw()
+
+
+func _can_equip(item: Dictionary) -> bool:
+	return allow_firearms or item.get("gear") != STARTER_GEAR.PISTOL
 
 
 func _gui_input(event: InputEvent) -> void:
