@@ -24,9 +24,9 @@ const AMBIENT_REACH := METRE * 2.0
 const DIG_GLIMPSE := METRE * .90
 const SILHOUETTE_SIZE := Vector2i(192, 176)
 const DIG_TIMES := [0.0, 3.2, 2.3, 1.4]
-const JUMP_SPEED := 515.0
+const JUMP_SPEED := 366.0
 const GRAVITY := 1150.0
-const GRAB_REACH := 102.0
+const GRAB_REACH := 114.0
 const HANG_SETTLE := .18
 const HANG_OFFSET := Vector2(-22, 94)
 const CLIMB_DURATION := .66
@@ -38,6 +38,11 @@ const FLOOR_PROFILE := [
 
 enum Motion { GROUND, AIR, HANG, CLIMB }
 enum Dig { MOUND, DIGGING, EXPOSED, TAKEN }
+
+class Mound:
+	var x: float
+	var state := Dig.MOUND
+	var hidden := false
 
 var actor: Node2D
 var art: Texture2D
@@ -54,7 +59,14 @@ var may_grab := false
 var hang_time := 0.0
 var hang_start := Vector2.ZERO
 var climb_time := 0.0
-var dig_state := Dig.MOUND
+var mounds: Array[Mound] = []
+var active_mound: Mound
+var dig_state: Dig:
+	get:
+		return active_mound.state if active_mound != null else Dig.MOUND
+	set(value):
+		if active_mound != null:
+			active_mound.state = value
 var dig_remaining := 0.0
 var dig_duration := 0.0
 var dig_x := 0.0
@@ -64,7 +76,9 @@ var lantern: Dictionary = {}
 var prevent_auto_lantern := false
 var shovel: Dictionary = {}
 var find: Dictionary
-var find_hidden := false
+var find_hidden: bool:
+	get:
+		return active_mound != null and active_mound.hidden
 var flash_origin := Vector2.ZERO
 var flash_left := 0.0
 
@@ -72,6 +86,8 @@ var flash_left := 0.0
 func _ready() -> void:
 	art = load(ART_PATH)
 	find = GEAR.cave_relic()
+	if mounds.is_empty():
+		set_mounds([MOUND_X], [])
 	var layer := CanvasLayer.new()
 	layer.layer = 1
 	add_child(layer)
@@ -174,6 +190,27 @@ func reset_traversal() -> void:
 	actor.clear_cave_pose()
 
 
+func set_mounds(positions: Array, states: Array) -> void:
+	mounds.clear()
+	for i in positions.size():
+		var mound := Mound.new()
+		mound.x = float(positions[i])
+		if i < states.size():
+			var saved := int(states[i])
+			if saved in [Dig.EXPOSED, Dig.TAKEN]:
+				mound.state = saved as Dig
+		mounds.append(mound)
+	active_mound = mounds[0] if not mounds.is_empty() else null
+	queue_redraw()
+
+
+func mound_states() -> Array:
+	var states: Array = []
+	for mound in mounds:
+		states.append(mound.state if mound.state != Dig.DIGGING else Dig.MOUND)
+	return states
+
+
 func advance(delta: float, movement: float, jump: bool, bag_open: bool, health: int, running := false) -> void:
 	flash_left = maxf(0.0, flash_left - delta)
 	var grounded := motion == Motion.GROUND
@@ -247,7 +284,7 @@ func _resolve_motion(previous_x: float, delta: float) -> void:
 					and feet_y > shelf_y and feet_y - 112.0 < shelf_y + 24.0:
 				actor.anchor_x = LEDGE_START.x - 1.0 if previous_x < LEDGE_START.x else LEDGE_END.x + 1.0
 				on_shelf = false
-			if may_grab and x >= LEDGE_START.x - 35.0 and x <= LEDGE_START.x + 4.0 \
+			if may_grab and x >= LEDGE_START.x - 39.0 and x <= LEDGE_START.x + 4.0 \
 					and x >= previous_x and feet_y > LEDGE_START.y + 36.0 \
 					and feet_y <= LEDGE_START.y + GRAB_REACH:
 				motion = Motion.HANG
@@ -287,7 +324,13 @@ func _land(y: float, on_ledge: bool) -> void:
 
 
 func near_mound() -> bool:
-	return motion == Motion.GROUND and not upper and absf(actor.anchor_x - MOUND_X) <= MOUND_RANGE
+	if motion != Motion.GROUND or upper:
+		return false
+	for mound in mounds:
+		if mound.state != Dig.TAKEN and absf(actor.anchor_x - mound.x) <= MOUND_RANGE:
+			active_mound = mound
+			return true
+	return false
 
 
 func start_dig() -> void:
@@ -295,8 +338,8 @@ func start_dig() -> void:
 	prevent_auto_lantern = true
 	dig_duration = DIG_TIMES[shovel_level]
 	dig_remaining = dig_duration
-	actor.facing = 1.0 if actor.anchor_x <= MOUND_X else -1.0
-	dig_x = MOUND_X - actor.facing * 31.0
+	actor.facing = 1.0 if actor.anchor_x <= active_mound.x else -1.0
+	dig_x = active_mound.x - actor.facing * 31.0
 	actor.crouching = false
 
 
@@ -306,7 +349,8 @@ func collect() -> void:
 
 
 func hide_find(hidden: bool) -> void:
-	find_hidden = hidden
+	if active_mound != null:
+		active_mound.hidden = hidden
 	queue_redraw()
 
 
@@ -361,18 +405,21 @@ func _update_silhouette(world_to_screen: Transform2D) -> void:
 
 func _draw() -> void:
 	draw_texture(art, Vector2(0, ORIGIN_Y))
-	if dig_state == Dig.TAKEN:
-		return
-	var floor_y := base_floor(MOUND_X)
-	var at := Vector2(MOUND_X, floor_y)
-	draw_set_transform(at)
-	if dig_state in [Dig.MOUND, Dig.DIGGING]:
+	for mound in mounds:
+		if mound.state != Dig.TAKEN:
+			_draw_mound(mound)
+	draw_set_transform(Vector2.ZERO)
+
+
+func _draw_mound(mound: Mound) -> void:
+	draw_set_transform(Vector2(mound.x, base_floor(mound.x)))
+	if mound.state in [Dig.MOUND, Dig.DIGGING]:
 		draw_colored_polygon(PackedVector2Array([Vector2(-19, 1), Vector2(-13, -4),
 			Vector2(-7, -6), Vector2(1, -11), Vector2(11, -8), Vector2(19, 0)]), Color("#5f4937"))
 		draw_line(Vector2(-13, -4), Vector2(1, -10), Color("#8d7357"), 2)
 		draw_line(Vector2(3, -9), Vector2(13, -5), Color("#a58a62"), 2)
 		draw_rect(Rect2(-4, -4, 3, 2), Color("#92745a"))
-		if dig_state == Dig.DIGGING:
+		if mound.state == Dig.DIGGING:
 			var phase := fposmod((dig_duration - dig_remaining) * 1.8 + .5, 1.0)
 			for i in 4:
 				var at_x := float(i * 5 - 8) * (1.0 + phase * 2.0)
@@ -380,6 +427,5 @@ func _draw() -> void:
 	else:
 		draw_colored_polygon(PackedVector2Array([Vector2(-16, 0), Vector2(-10, 5),
 			Vector2(11, 4), Vector2(18, 0), Vector2(12, -4), Vector2(-9, -4)]), Color("#392a24"))
-		if not find_hidden:
+		if not mound.hidden:
 			draw_texture_rect(find.texture, Rect2(-8, -11, 16, 12), false)
-	draw_set_transform(Vector2.ZERO)

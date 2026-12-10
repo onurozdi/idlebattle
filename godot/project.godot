@@ -2,7 +2,7 @@ config_version=5
 
 [application]
 config/name="Soundings — Character Test"
-run/main_scene="res://character_test.tscn"
+run/main_scene="res://main_menu.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
 [display]

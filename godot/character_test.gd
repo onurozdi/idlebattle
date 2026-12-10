@@ -1,5 +1,7 @@
 extends Node2D
 
+signal menu_requested
+
 const CHARACTER := preload("res://character.gd")
 const STARTER_GEAR := preload("res://starter_gear.gd")
 const DEER := preload("res://deer.gd")
@@ -71,7 +73,6 @@ var jump_requested := false
 var cave_jump_hint: Label
 var at_sea := false
 var cash := 0
-var fishing_button: Button
 var context_button: Button
 var backpack_button: Button
 var inventory_dock: ColorRect
@@ -85,7 +86,8 @@ var player_health_label: Label
 var player_health_meter: ProgressBar
 var ammo_button: Button
 var shoot_button: Button
-var shore_actions: PanelContainer
+var footer: Panel
+var shore_actions: HBoxContainer
 var demo_toggle: Button
 var demo_menu: PanelContainer
 var demo_rod_button: Button
@@ -112,6 +114,7 @@ var deck_blocks := [
 var status: Label
 var skill_status: Label
 var training_hits := 0
+var run_data: Dictionary = {}
 
 
 func _ready() -> void:
@@ -185,12 +188,83 @@ func _ready() -> void:
 		_lake_art = load(LAKE_PATH)
 		if "--cave-start" in args:
 			if demo_tools_enabled:
-				fishing.backpack.set_demo_gear(STARTER_GEAR.LANTERN, STARTER_GEAR.cave_tool(STARTER_GEAR.LANTERN, 2))
+				fishing.backpack.set_demo_gear(STARTER_GEAR.LANTERN, STARTER_GEAR.cave_tool(STARTER_GEAR.LANTERN))
 			actor.anchor_x = CAVE_MOUTH_X - 24.0
 			actor.advance(1.0 / Engine.physics_ticks_per_second, 0.0, CHARACTER.STAGE_LEFT, WOODS_RIGHT, player_health)
 			camera.position.x = WOODS_WIDTH - HALF_VIEW
 			camera.force_update_scroll()
 			_update_world_action()
+		elif run_data.has("inventory"):
+			_restore_checkpoint()
+
+
+func checkpoint() -> Dictionary:
+	var data := run_data.duplicate()
+	data["inventory"] = fishing.backpack.checkpoint()
+	data["room"] = "sea" if at_sea else ("cave" if in_cave else ("town" if in_town else "woods"))
+	data["x"] = actor.anchor_x
+	data["facing"] = actor.facing
+	data["health"] = player_health
+	data["cash"] = cash
+	data["training"] = training_hits
+	data["magazines"] = actor.magazine_rounds.duplicate()
+	data["rifle_held"] = actor.equipped == CHARACTER.Weapon.RIFLE
+	data["cave_upper"] = in_cave and cave.upper
+	data["mound_states"] = cave.mound_states() if cave != null else run_data.get("mound_states", [])
+	data["drops_woods"] = woods_drops.checkpoint()
+	data["drops_town"] = town_drops.checkpoint()
+	data["drops_cave"] = cave_drops.checkpoint() if cave_drops != null else run_data.get("drops_cave", [])
+	if sea != null:
+		data["hull"] = sea.hull
+		data["boat_position"] = sea.ship.position
+		data["boat_heading"] = sea.ship.rotation
+	return data
+
+
+func _restore_checkpoint() -> void:
+	fishing.backpack.restore_checkpoint(run_data.inventory)
+	player_health = clampi(int(run_data.get("health", 100)), 1, 100)
+	cash = int(run_data.get("cash", 0))
+	money_label.text = "$%d" % cash
+	training_hits = int(run_data.get("training", 0))
+	actor.magazine_rounds.assign(run_data.get("magazines", [12, 30]))
+	if run_data.get("rifle_held", false):
+		actor._equip(CHARACTER.Weapon.RIFLE)
+	woods_drops.restore_checkpoint(run_data.get("drops_woods", []))
+	town_drops.restore_checkpoint(run_data.get("drops_town", []))
+	var x := float(run_data.get("x", CHARACTER.START_X))
+	var direction := float(run_data.get("facing", 1.0))
+	var step := 1.0 / Engine.physics_ticks_per_second
+	match run_data.get("room"):
+		"town":
+			_switch_room(true, clampf(x, BOAT_WALK_LIMIT, CHARACTER.STAGE_RIGHT))
+		"cave":
+			_enter_cave()
+			actor.anchor_x = clampf(x, CAVE_ROOM.LEFT, CAVE_ROOM.RIGHT)
+			actor.facing = direction
+			cave.upper = run_data.get("cave_upper", false)
+			cave.advance(step, 0.0, false, false, player_health)
+			_follow_camera(10.0)
+			camera.force_update_scroll()
+			cave.update_lighting()
+		"sea":
+			_switch_room(true, BOAT_BOARDING_X)
+			_sail()
+			sea.ship.position = run_data.get("boat_position", sea.ship.position)
+			sea.ship.rotation = run_data.get("boat_heading", sea.ship.rotation)
+			sea.advance(0.0, Vector2.ZERO)
+			_update_helm()
+		_:
+			actor.anchor_x = clampf(x, CHARACTER.STAGE_LEFT, WOODS_RIGHT)
+			actor.facing = direction
+			actor.advance(step, 0.0, CHARACTER.STAGE_LEFT, WOODS_RIGHT, player_health)
+			_follow_camera(10.0)
+			camera.force_update_scroll()
+	if not at_sea:
+		_update_player_health()
+		_update_ammo()
+		_update_world_action()
+	_update_skill_status()
 
 
 func _physics_process(delta: float) -> void:
@@ -312,6 +386,7 @@ func _inventory_visibility_changed() -> void:
 		inventory_dock.size = get_viewport_rect().size - inventory_dock.position
 		camera.position.x = maxf(camera.position.x, _inventory_safe_camera_x())
 	fishing._update_reel_indicator()
+	fishing.layout_actions()
 
 
 func _demo_visibility_changed() -> void:
@@ -329,7 +404,6 @@ func _enter_fishing(source: Variant = null) -> void:
 	context_button.hide()
 	backpack_button.disabled = true
 	crouch_button.hide()
-	fishing_button.disabled = true
 	for button in combat_buttons:
 		button.disabled = true
 	shore_actions.hide()
@@ -477,6 +551,10 @@ func _bag_pad_action(control: int) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_ESCAPE \
+			and not demo_menu.visible and not fishing.backpack.visible and not fishing.active:
+		menu_requested.emit()
+		return
 	if at_sea:
 		if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_E:
 			_moor_boat()
@@ -779,7 +857,8 @@ func _use_world_action(source: Variant = null) -> void:
 				actor.move_speed = 0.0
 				_update_world_action()
 		WorldAction.COLLECT:
-			_begin_ground_pickup(cave.find, Vector2(CAVE_ROOM.MOUND_X, cave.base_floor(CAVE_ROOM.MOUND_X) - 5.0))
+			var x := cave.active_mound.x
+			_begin_ground_pickup(cave.find, Vector2(x, cave.base_floor(x) - 5.0))
 		WorldAction.NONE:
 			if not in_town and not in_cave:
 				_enter_fishing(source)
@@ -789,11 +868,14 @@ func _enter_cave() -> void:
 	if cave == null:
 		cave = CAVE_ROOM.new()
 		cave.actor = actor
+		if run_data.has("mounds"):
+			cave.set_mounds(run_data.mounds, run_data.get("mound_states", []))
 		add_child(cave)
 		cave_drops = DROPPED_ITEMS.new()
 		cave_drops.z_index = 6
 		cave_drops.horizontal_limits = Vector2(CAVE_ROOM.LEFT, CAVE_ROOM.RIGHT)
 		add_child(cave_drops)
+		cave_drops.restore_checkpoint(run_data.get("drops_cave", []), cave.drop_floor)
 	in_cave = true
 	cave.enter()
 	cave_drops.show()
@@ -928,6 +1010,7 @@ func _sail() -> void:
 	if sea == null:
 		sea = OPEN_SEAS.new()
 		add_child(sea)
+		sea.hull = int(run_data.get("hull", 100))
 	at_sea = true
 	actor.hide()
 	town_drops.hide()
@@ -1000,58 +1083,57 @@ func _update_helm() -> void:
 	else:
 		status.text = ""
 	var show_moor := sea.can_moor()
-	if context_button.visible != show_moor or context_button.text != "Moor  E / X":
-		context_button.visible = show_moor
-		context_button.text = "Moor  E / X"
-		context_button.reset_size()
-		context_button.position = Vector2(480.0 - context_button.size.x * .5, 164.0)
+	context_button.show()
+	_set_footer_action("Moor" if show_moor else "Action", not show_moor)
 
 
 func _update_world_action() -> void:
 	var action := _world_action()
-	context_button.visible = action != WorldAction.NONE
-	context_button.disabled = false
+	var normal_controls: bool = not fishing.active and not fishing.backpack.visible
+	context_button.visible = normal_controls
 	var digging := in_cave and cave.dig_state == CAVE_ROOM.Dig.DIGGING
 	backpack_button.disabled = actor.fallen or digging or pickup_time >= 0.0
 	crouch_button.disabled = actor.fallen or fishing.backpack.visible or digging or pickup_time >= 0.0
 	crouch_button.button_pressed = actor.crouching
-	var needs_rod: bool = action == WorldAction.NONE and (in_town or in_cave or not actor.rod_in_hand)
-	fishing_button.text = "Cast  E / X" if action == WorldAction.NONE else "Use  E / X"
-	fishing_button.visible = not needs_rod and (action == WorldAction.NONE or not shoot_button.visible)
-	fishing_button.disabled = actor.fallen or fishing.backpack.visible or needs_rod \
-		or (action == WorldAction.NONE and actor.reload_time >= 0.0)
-	shore_actions.visible = not fishing.active and not fishing.backpack.visible and (fishing_button.visible or shoot_button.visible)
+	shore_actions.visible = normal_controls and shoot_button.visible
 	if shore_actions.visible:
-		shore_actions.reset_size()
-		shore_actions.position.x = (get_viewport_rect().size.x - shore_actions.size.x) * .5
+		_layout_footer()
 	money_label.text = "$%d" % cash
-	if action == WorldAction.NONE:
-		return
-	var anchor := Vector2(actor.anchor_x, _room_floor_y(actor.anchor_x) - 118.0)
+	var caption := "Action"
+	var disabled := false
 	match action:
-		WorldAction.TOWN: context_button.text = "To the town  E / X"
-		WorldAction.WOODS: context_button.text = "To the woods  E / X"
-		WorldAction.SAIL: context_button.text = "Set Sail  E / X"
-		WorldAction.ENTER_CAVE:
-			context_button.text = "Enter the Cave  E / X"
-			anchor.x = CAVE_MOUTH_X
-		WorldAction.LEAVE_CAVE: context_button.text = "Exit the Cave  E / X"
-		WorldAction.DIG, WorldAction.COLLECT:
-			context_button.text = "Dig  E / X" if action == WorldAction.DIG else "Collect  E / X"
-			anchor = Vector2(CAVE_ROOM.MOUND_X, cave.base_floor(CAVE_ROOM.MOUND_X) - 48.0)
-		WorldAction.TAKE:
-			var drop := _nearest_drop()
-			context_button.text = "Take %s  E / X" % drop.item.label
-			anchor = drop.at - Vector2(0.0, 80.0)
+		WorldAction.TOWN: caption = "To the Town"
+		WorldAction.WOODS: caption = "To the Woods"
+		WorldAction.SAIL: caption = "Set Sail"
+		WorldAction.ENTER_CAVE: caption = "Enter the Cave"
+		WorldAction.LEAVE_CAVE: caption = "Exit the Cave"
+		WorldAction.DIG: caption = "Dig"
+		WorldAction.COLLECT: caption = "Collect"
+		WorldAction.TAKE: caption = "Take %s" % _nearest_drop().item.label
 		WorldAction.SELL:
 			var value: int = fishing.backpack.fish_sale_value()
-			context_button.text = "Sell fish · $%d  E / X" % value if value > 0 else "Fish Market"
-			context_button.disabled = value == 0
-			anchor.x = MARKET_X
+			caption = "Sell Fish · $%d" % value if value > 0 else "Fish Market"
+			disabled = value == 0
+		WorldAction.NONE:
+			var can_cast: bool = normal_controls and not actor.fallen and not in_town and not in_cave and actor.rod_in_hand
+			caption = "Cast" if can_cast else ("Digging…" if digging else "Action")
+			disabled = not can_cast or actor.reload_time >= 0.0
+	_set_footer_action(caption, disabled)
+
+
+func _set_footer_action(caption: String, disabled: bool) -> void:
+	var text := "%s  E / X" % caption
+	if context_button.text != text:
+		context_button.text = text
+		_layout_footer()
+	context_button.disabled = disabled
+
+
+func _layout_footer() -> void:
 	context_button.reset_size()
-	var screen := get_viewport().get_canvas_transform() * anchor
-	var max_x := get_viewport_rect().size.x - context_button.size.x - 12.0
-	context_button.position = Vector2(clampf(screen.x - context_button.size.x * .5, 12.0, max_x), screen.y - context_button.size.y)
+	context_button.position = Vector2((footer.size.x - context_button.size.x) * .5, 3)
+	shore_actions.reset_size()
+	shore_actions.position = Vector2(footer.size.x - shore_actions.size.x - 14.0, 3)
 
 
 func _select_target(index: int) -> void:
@@ -1184,37 +1266,42 @@ func _make_controls() -> void:
 	panel.content_margin_bottom = 7
 
 	var bar := PanelContainer.new()
-	bar.position = Vector2(22, 18)
-	bar.custom_minimum_size = Vector2(916, 54)
-	bar.add_theme_stylebox_override("panel", panel)
+	var header_style := panel.duplicate() as StyleBoxFlat
+	header_style.set_border_width_all(0)
+	header_style.border_width_bottom = 1
+	header_style.content_margin_top = 3
+	header_style.content_margin_bottom = 3
+	bar.add_theme_stylebox_override("panel", header_style)
 	layer.add_child(bar)
+	bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	bar.offset_bottom = 43
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 18)
+	row.add_theme_constant_override("separation", 13)
 	bar.add_child(row)
 
 	var place := VBoxContainer.new()
-	place.custom_minimum_size.x = 142
+	place.custom_minimum_size.x = 125
 	place.add_theme_constant_override("separation", 0)
 	row.add_child(place)
 	title_label = Label.new()
 	title_label.text = "Woods"
-	title_label.add_theme_font_size_override("font_size", 20)
+	title_label.add_theme_font_size_override("font_size", 17)
 	title_label.add_theme_color_override("font_color", Color("#f3ddaf"))
 	place.add_child(title_label)
 	status = Label.new()
-	status.add_theme_font_size_override("font_size", 11)
+	status.add_theme_font_size_override("font_size", 10)
 	status.add_theme_color_override("font_color", Color("#bdcbd1"))
 	place.add_child(status)
 
 	var health := VBoxContainer.new()
-	health.add_theme_constant_override("separation", 4)
+	health.add_theme_constant_override("separation", 2)
 	row.add_child(health)
 	player_health_label = Label.new()
 	player_health_label.add_theme_font_size_override("font_size", 13)
 	player_health_label.add_theme_color_override("font_color", Color("#e1ded3"))
 	health.add_child(player_health_label)
 	player_health_meter = ProgressBar.new()
-	player_health_meter.custom_minimum_size = Vector2(104, 8)
+	player_health_meter.custom_minimum_size = Vector2(104, 6)
 	player_health_meter.show_percentage = false
 	var health_fill := StyleBoxFlat.new()
 	health_fill.bg_color = Color("#81a887")
@@ -1248,61 +1335,65 @@ func _make_controls() -> void:
 	demo_toggle.tooltip_text = "Tab / Start"
 	demo_toggle.visible = demo_tools_enabled
 	row.add_child(demo_toggle)
+	var menu_button := _hud_button("Menu", func(): menu_requested.emit(), panel)
+	menu_button.tooltip_text = "Save and return to the main menu"
+	row.add_child(menu_button)
 
-	shore_actions = PanelContainer.new()
-	shore_actions.position = Vector2(0, 478)
-	var action_panel := panel.duplicate() as StyleBoxFlat
-	action_panel.content_margin_top = 4
-	action_panel.content_margin_bottom = 4
-	shore_actions.add_theme_stylebox_override("panel", action_panel)
-	layer.add_child(shore_actions)
-	var actions := HBoxContainer.new()
-	actions.alignment = BoxContainer.ALIGNMENT_END
-	actions.add_theme_constant_override("separation", 7)
-	shore_actions.add_child(actions)
+	footer = Panel.new()
+	footer.mouse_filter = Control.MOUSE_FILTER_STOP
+	var footer_style := panel.duplicate() as StyleBoxFlat
+	footer_style.set_border_width_all(0)
+	footer_style.border_width_top = 1
+	footer.add_theme_stylebox_override("panel", footer_style)
+	layer.add_child(footer)
+	footer.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	footer.offset_top = -36
+	shore_actions = HBoxContainer.new()
+	shore_actions.add_theme_constant_override("separation", 6)
+	footer.add_child(shore_actions)
 	shoot_button = _hud_button("Shoot  Space / RT", Callable(), panel)
 	shoot_button.button_down.connect(_set_fire_input.bind("button", true))
 	shoot_button.button_up.connect(_set_fire_input.bind("button", false))
 	ammo_button = _hud_button("", _command.bind("reload"), panel)
 	weapon_button = _hud_button("", _command.bind("switch_weapon"), panel)
-	fishing_button = _hud_button("Cast  E / X", Callable(), panel)
-	fishing_button.button_down.connect(_command.bind("cast", "button"))
-	for button in [weapon_button, ammo_button, shoot_button, fishing_button]:
+	for button in [weapon_button, ammo_button, shoot_button]:
 		button.add_theme_font_size_override("font_size", 12)
-		actions.add_child(button)
+		shore_actions.add_child(button)
 	combat_buttons.assign([shoot_button, weapon_button, ammo_button])
 
 	crouch_button = _hud_button("Crouch  C / L3", _command.bind("crouch"), panel)
-	crouch_button.position = Vector2(22, 470)
+	crouch_button.position = Vector2(14, 3)
 	crouch_button.toggle_mode = true
-	layer.add_child(crouch_button)
+	footer.add_child(crouch_button)
 	cave_jump_hint = Label.new()
-	cave_jump_hint.position = Vector2(22, 508)
+	cave_jump_hint.position = Vector2(145, 8)
 	cave_jump_hint.text = "Jump W / A   ·   Run Shift / LT"
 	cave_jump_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cave_jump_hint.add_theme_font_size_override("font_size", 13)
+	cave_jump_hint.add_theme_font_size_override("font_size", 12)
 	cave_jump_hint.add_theme_color_override("font_outline_color", Color("#111923"))
 	cave_jump_hint.add_theme_constant_override("outline_size", 5)
 	cave_jump_hint.hide()
-	layer.add_child(cave_jump_hint)
-	context_button = _hud_button("", _command.bind("cast"), panel)
-	context_button.hide()
-	layer.add_child(context_button)
+	footer.add_child(cave_jump_hint)
+	context_button = _hud_button("Action  E / X", Callable(), panel)
+	context_button.button_down.connect(_command.bind("cast", "button"))
+	context_button.custom_minimum_size = Vector2(154, 29)
+	footer.add_child(context_button)
+	footer.resized.connect(_layout_footer)
+	fishing.attach_footer(footer, context_button.get_theme_stylebox("normal"))
+	_layout_footer()
 	helm_stick = HELM_STICK.new()
 	helm_stick.position = Vector2(24, 420)
 	layer.add_child(helm_stick)
 	helm_hint = Label.new()
-	helm_hint.text = "↑ / W  Forward    ↓ / S  Reverse    ← → / A D  Turn"
-	helm_hint.position = Vector2(240, 491)
-	helm_hint.size.x = 480
-	helm_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	helm_hint.text = "W / S  Throttle     A / D  Turn"
+	helm_hint.position = Vector2(14, 8)
 	helm_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	helm_hint.add_theme_font_size_override("font_size", 13)
 	helm_hint.add_theme_color_override("font_color", Color("#f3ddaf"))
 	helm_hint.add_theme_color_override("font_outline_color", Color("#112737"))
 	helm_hint.add_theme_constant_override("outline_size", 5)
 	helm_hint.hide()
-	layer.add_child(helm_hint)
+	footer.add_child(helm_hint)
 	fishing_notice = Label.new()
 	fishing_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	fishing_notice.add_theme_color_override("font_color", Color("#ffe3ba"))
@@ -1337,7 +1428,7 @@ func _hud_button(caption: String, action: Callable, panel: StyleBoxFlat) -> Butt
 
 func _make_demo_menu(layer: CanvasLayer, panel: StyleBoxFlat) -> void:
 	demo_menu = PanelContainer.new()
-	demo_menu.position = Vector2(746, 77)
+	demo_menu.position = Vector2(746, 49)
 	demo_menu.custom_minimum_size.x = 192
 	demo_menu.add_theme_stylebox_override("panel", panel)
 	layer.add_child(demo_menu)

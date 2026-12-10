@@ -110,7 +110,7 @@ var ui: CanvasLayer
 var action_button: Button
 var secondary_button: Button
 var prompt: Label
-var actions_panel: PanelContainer
+var footer: Control
 var reel_indicator: FISHING_REEL
 var reel_hud_covered := false
 var backpack: Panel
@@ -184,6 +184,7 @@ func leave(close_bag := true) -> void:
 		backpack.close()
 	visible = release_splash_age < RELEASE_SPLASH_DURATION
 	ui.hide()
+	layout_actions()
 	leave_requested.emit()
 
 
@@ -644,19 +645,17 @@ func _make_ui() -> void:
 	prompt.add_theme_color_override("font_shadow_color", Color("#10141b"))
 	prompt.add_theme_constant_override("shadow_offset_y", 2)
 	ui.add_child(prompt)
-	var actions := _panel_row(Vector2(0, 478), Vector2.ZERO)
-	actions_panel = actions.get_parent()
 	action_button = Button.new()
 	action_button.focus_mode = Control.FOCUS_NONE
 	action_button.add_theme_font_size_override("font_size", 12)
-	action_button.custom_minimum_size = Vector2(104, 27)
+	action_button.custom_minimum_size = Vector2(154, 29)
 	action_button.button_down.connect(set_action_input.bind("button", true))
 	action_button.button_up.connect(set_action_input.bind("button", false))
-	actions.add_child(action_button)
+	ui.add_child(action_button)
 	secondary_button = _button("Break Line  F / B", secondary_action)
 	secondary_button.add_theme_font_size_override("font_size", 12)
-	secondary_button.custom_minimum_size = Vector2(104, 27)
-	actions.add_child(secondary_button)
+	secondary_button.custom_minimum_size = Vector2(112, 29)
+	ui.add_child(secondary_button)
 	reel_indicator = FISHING_REEL.new()
 	reel_indicator.position = Vector2(781, 87)
 	reel_indicator.pressed.connect(cycle_drag)
@@ -666,29 +665,24 @@ func _make_ui() -> void:
 	ui.add_child(backpack)
 
 
-func _panel_row(at: Vector2, dimensions: Vector2) -> HBoxContainer:
-	var panel := PanelContainer.new()
-	panel.position = at
-	panel.custom_minimum_size = dimensions
-	var style := _panel_style()
-	style.content_margin_left = 12.0
-	style.content_margin_right = 12.0
-	style.content_margin_top = 5.0
-	style.content_margin_bottom = 5.0
-	panel.add_theme_stylebox_override("panel", style)
-	ui.add_child(panel)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
-	panel.add_child(row)
-	return row
+func attach_footer(target: Control, style: StyleBox) -> void:
+	footer = target
+	for button in [action_button, secondary_button]:
+		button.reparent(footer, false)
+		button.add_theme_stylebox_override("normal", style)
+	footer.resized.connect(layout_actions)
+	layout_actions()
 
 
-func _panel_style() -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color("#092034ed")
-	style.border_color = Color("#ad8250")
-	style.set_border_width_all(1)
-	return style
+func layout_actions() -> void:
+	if footer == null:
+		return
+	action_button.visible = active and not backpack.visible
+	secondary_button.visible = action_button.visible and not secondary_button.disabled
+	action_button.reset_size()
+	secondary_button.reset_size()
+	action_button.position = Vector2((footer.size.x - action_button.size.x) * .5, 3)
+	secondary_button.position = Vector2(action_button.position.x + action_button.size.x + 10, 3)
 
 
 func _button(label: String, action: Callable) -> Button:
@@ -726,7 +720,6 @@ func _refresh_ui() -> void:
 	action_button.disabled = phase not in [Phase.WAITING, Phase.BITE, Phase.REELING, Phase.CAUGHT]
 	secondary_button.disabled = phase not in [Phase.WAITING, Phase.BITE, Phase.REELING, Phase.CAUGHT]
 	secondary_button.text = "Release  F / B" if phase == Phase.CAUGHT else ("Break Line  F / B" if phase == Phase.REELING else "Finish  F / B")
-	actions_panel.visible = not action_button.disabled or not secondary_button.disabled
 	match phase:
 		Phase.READY: _set_labels("Cast  E / X", "")
 		Phase.CASTING: _set_labels("Casting…", "")
@@ -743,8 +736,7 @@ func _refresh_ui() -> void:
 func _set_labels(action: String, message: String) -> void:
 	action_button.text = action
 	prompt.text = message
-	actions_panel.reset_size()
-	actions_panel.position.x = (get_viewport_rect().size.x - actions_panel.size.x) * .5
+	layout_actions()
 
 
 func _reel_hint() -> String:

@@ -7,6 +7,7 @@ signal held_changed(item: Dictionary)
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
 const STARTER_GEAR := preload("res://starter_gear.gd")
+const RUN_SAVE := preload("res://run_save.gd")
 const GRID_SIZE := Vector2i(3, 5)
 const CELL := 46
 const GRID_ORIGIN := Vector2(47, 108)
@@ -123,6 +124,31 @@ func select_for_move() -> void:
 
 func held_item() -> Dictionary:
 	return held_entry.get("fish", {})
+
+
+func checkpoint() -> Dictionary:
+	var packed: Array = []
+	for entry in items:
+		packed.append(_pack_entry(entry))
+	return {"items": packed, "held": _pack_entry(held_entry) if not held_entry.is_empty() else {}}
+
+
+func restore_checkpoint(data: Dictionary) -> void:
+	items.clear()
+	for entry in data.get("items", []):
+		items.append(_unpack_entry(entry))
+	var held: Dictionary = data.get("held", {})
+	held_entry = _unpack_entry(held) if not held.is_empty() else {}
+	_refresh()
+	held_changed.emit(held_item())
+
+
+func _pack_entry(entry: Dictionary) -> Dictionary:
+	return {"fish": RUN_SAVE.pack_item(entry.fish), "cell": entry.cell, "vertical": entry.vertical}
+
+
+func _unpack_entry(entry: Dictionary) -> Dictionary:
+	return {"fish": RUN_SAVE.unpack_item(entry.fish), "cell": entry.cell, "vertical": entry.vertical}
 
 
 func equip_gear(kind: String) -> bool:

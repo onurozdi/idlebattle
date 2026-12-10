@@ -7,6 +7,8 @@ const PISTOL := "pistol"
 const ROD := "casting_rod"
 const LANTERN := "cave_lantern"
 const SHOVEL := "shovel"
+# Tune newly introduced three-level gear at Lv. 2 before tuning Lv. 1 and Lv. 3.
+const TUNING_LEVEL := 2
 
 
 static func pistol_shapes() -> Array:
@@ -34,7 +36,7 @@ static func casting_rod(level: int) -> Dictionary:
 		"icon_texture": INVENTORY_ART, "icon_region": ROD_ICONS[level - 1]}
 
 
-static func cave_tool(kind: String, level: int) -> Dictionary:
+static func cave_tool(kind: String, level: int = TUNING_LEVEL) -> Dictionary:
 	var image := Image.create_empty(24, 15, false, Image.FORMAT_RGBA8)
 	var label := "Shovel"
 	if kind == LANTERN:
@@ -65,5 +67,5 @@ static func cave_relic() -> Dictionary:
 	image.fill_rect(Rect2i(5, 6, 11, 4), Color("#956048"))
 	image.fill_rect(Rect2i(9, 3, 3, 6), Color("#c4a368"))
 	image.set_pixel(10, 8, Color("#573826"))
-	return {"label": "Brass Fitting", "cells": 1, "length": 20.0,
+	return {"id": "brass_fitting", "label": "Brass Fitting", "cells": 1, "length": 20.0,
 		"texture": ImageTexture.create_from_image(image)}

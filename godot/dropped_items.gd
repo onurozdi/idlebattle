@@ -2,6 +2,7 @@ extends Node2D
 
 const FISH_ATLAS := preload("res://assets/lake-fish.webp")
 const WATER_SPLASH := preload("res://water_splash.gd")
+const RUN_SAVE := preload("res://run_save.gd")
 const PICKUP_TIME := 30.0
 const FADE_TIME := 1.0
 const PICKUP_RANGE := 36.0
@@ -26,6 +27,40 @@ class Drop:
 var drops: Array[Drop] = []
 var horizontal_limits := Vector2(-INF, INF)
 var walking_surface: Callable
+
+
+func checkpoint() -> Array:
+	var saved: Array = []
+	for drop in drops:
+		if not drop.water:
+			saved.append({
+				"item": RUN_SAVE.pack_item(drop.item), "at": drop.at, "velocity": drop.velocity,
+				"angle": drop.angle, "spin": drop.spin, "surface_y": drop.surface_y,
+				"settled": drop.settled, "bounced": drop.bounced, "age": drop.age, "size": drop.size,
+			})
+	return saved
+
+
+func restore_checkpoint(saved: Array, cave_surface := Callable()) -> void:
+	drops.clear()
+	for entry in saved:
+		var drop := Drop.new()
+		drop.item = RUN_SAVE.unpack_item(entry.item)
+		drop.at = entry.at
+		drop.velocity = entry.velocity
+		drop.angle = entry.angle
+		drop.spin = entry.spin
+		drop.surface_y = entry.surface_y
+		drop.settled = entry.settled
+		drop.bounced = entry.bounced
+		drop.age = entry.age
+		drop.size = entry.size
+		drop.surface_at = walking_surface
+		if cave_surface.is_valid():
+			var above := absf(drop.surface_y - float(cave_surface.call(drop.at.x, false))) > 50.0
+			drop.surface_at = cave_surface.bind(above)
+		drops.append(drop)
+	queue_redraw()
 
 
 func throw_item(item: Dictionary, at: Vector2, direction: float, surface_y: float, water: bool, surface_at := Callable()) -> Drop:
