@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://cd21b6gt6k64i"
-path="res://.godot/imported/menu-coast.webp-b371ddac18030814810ffb2aa8226228.ctex"
+uid="uid://bqtvm7s8nxpqo"
+path="res://.godot/imported/menu-workboat.webp-c8039463898e034062efcb07889ced7f.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/menu-coast.webp"
-dest_files=["res://.godot/imported/menu-coast.webp-b371ddac18030814810ffb2aa8226228.ctex"]
+source_file="res://assets/menu-workboat.webp"
+dest_files=["res://.godot/imported/menu-workboat.webp-c8039463898e034062efcb07889ced7f.ctex"]
 
 [params]
 
